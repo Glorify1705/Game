@@ -1,5 +1,7 @@
 #include "lua_camera.h"
 
+#include <cmath>
+
 #include "camera.h"
 #include "input.h"
 #include "renderer.h"
@@ -153,7 +155,7 @@ const struct LuaApiFunction kCameraLib[] = {
        return 0;
      }},
     {"shake",
-     "Starts a screen shake effect with the given intensity and duration.",
+     "Starts a decaying screen shake. Zero intensity or duration cancels it.",
      {{"intensity", "shake amplitude in pixels", "number"},
       {"duration", "shake duration in seconds", "number"},
       {"frequency?", "oscillation frequency (default 8)", "number"}},
@@ -163,8 +165,27 @@ const struct LuaApiFunction kCameraLib[] = {
        float intensity = luaL_checknumber(state, 1);
        float duration = luaL_checknumber(state, 2);
        float frequency = luaL_optnumber(state, 3, 8.0);
+       if (!std::isfinite(intensity) || intensity < 0)
+         return luaL_argerror(state, 1,
+                              "expected a finite nonnegative intensity");
+       if (!std::isfinite(duration) || duration < 0)
+         return luaL_argerror(state, 2,
+                              "expected a finite nonnegative duration");
+       if (!std::isfinite(frequency) || frequency < 0)
+         return luaL_argerror(state, 3,
+                              "expected a finite nonnegative frequency");
        camera->Shake(intensity, duration, frequency);
        return 0;
+     }},
+    {"shake_offset",
+     "Returns the current shake displacement. Translate by its negative for a "
+     "world layer without camera.attach.",
+     {},
+     {{"dx", "Horizontal displacement", "number"},
+      {"dy", "Vertical displacement", "number"}},
+     [](lua_State* state) {
+       PushVec2(state, Registry<Camera>::Retrieve(state)->GetShakeOffset());
+       return 2;
      }},
     {"to_world",
      "Converts screen coordinates to world coordinates.",

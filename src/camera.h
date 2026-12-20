@@ -110,9 +110,12 @@ class Camera {
   // Returns the current shake offset applied to the camera.
   FVec2 GetShakeOffset() const { return shake_offset_; }
 
-  // Starts a screen shake. Only replaces if the new shake is stronger.
+  // An active shake takes priority over weaker requests. Zero cancels it.
   void Shake(float intensity, float duration, float frequency) {
-    if (intensity >= shake_intensity_) {
+    if (intensity <= 0 || duration <= 0) {
+      shake_intensity_ = shake_timer_ = 0;
+      shake_offset_ = FVec2::Zero();
+    } else if (intensity >= shake_intensity_) {
       shake_intensity_ = intensity;
       shake_duration_ = duration;
       shake_timer_ = duration;

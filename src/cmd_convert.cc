@@ -4,6 +4,7 @@
 #include <string_view>
 
 #include "cli.h"
+#include "cli_metadata.h"
 #include "defer.h"
 #include "image.h"
 #include "libraries/dr_wav.h"
@@ -180,43 +181,15 @@ ErrorOr<void> ConvertQoaToWav(ByteSlice data, const char* out_path,
   return {};
 }
 
-void PrintHelp() {
-  printf("Usage: game convert <input> [options]\n");
-  printf("\n");
-  printf("Converts images and audio between formats.\n");
-  printf("\n");
-  printf("Image conversions:  png/jpg/bmp/gif/tga -> qoi, qoi -> png\n");
-  printf("Audio conversions:  wav/ogg -> qoa, qoa -> wav\n");
-  printf("\n");
-  printf("Arguments:\n");
-  printf("  input                 Input file path\n");
-  printf("\n");
-  printf("Options:\n");
-  printf("  -o, --output <path>   Output file path (default: input with new extension)\n");
-  printf("  -f, --format <fmt>    Output format (e.g. qoi, png, qoa, wav)\n");
-}
-
 }  // namespace
 
 int CmdConvert(Slice<const char*> args, Allocator* allocator) {
-  const char* input_path = nullptr;
-  const char* output_path = nullptr;
-  const char* format_str = nullptr;
-
-  for (size_t i = 1; i < args.size(); ++i) {
-    std::string_view arg = args[i];
-    if (arg == "--help" || arg == "-h") {
-      PrintHelp();
-      return 0;
-    }
-    if ((arg == "-o" || arg == "--output") && i + 1 < args.size()) {
-      output_path = args[++i];
-    } else if ((arg == "-f" || arg == "--format") && i + 1 < args.size()) {
-      format_str = args[++i];
-    } else if (arg[0] != '-') {
-      input_path = args[i];
-    }
-  }
+  CliArgs cli;
+  if (!cli.Parse(args)) return 1;
+  if (cli.help) return CmdHelp("game", args[0]);
+  const char* input_path = cli.positional;
+  const char* output_path = cli.Get("output");
+  const char* format_str = cli.Get("format");
 
   if (input_path == nullptr) {
     fprintf(stderr, "Error: no input file specified.\n");

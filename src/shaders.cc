@@ -21,27 +21,15 @@ constexpr std::string_view kPrePassVertexShader = R"(
     out vec4 out_color;
     out vec2 screen_coord;
 
-    mat4 RotateZ(float angle) {
-      mat4 result = mat4(1.0);
-      result[0][0] = cos(angle);
-      result[1][0] = -sin(angle);
-      result[0][1] = sin(angle);
-      result[1][1] = cos(angle);
-      return result;
-    }
-
-    mat4 Translate(vec2 pos) {
-      mat4 result = mat4(1.0);
-      result[3][0] = pos.x;
-      result[3][1] = pos.y;
-      return result;
-    }
-
     void main() {
-        mat4 rotation = Translate(origin) * RotateZ(angle) * Translate(-origin);
-        gl_Position = projection * transform * rotation * vec4(input_position, 1.0);
+        vec2 p = input_position.xy;
+        if (angle != 0.0) {
+            float c = cos(angle), s = sin(angle);
+            p = origin + mat2(c, s, -s, c) * (p - origin);
+        }
+        gl_Position = projection * (transform * vec4(p, input_position.z, 1.0));
         tex_coord = input_tex_coord;
-        out_color = global_color * (color / 256.0);
+        out_color = global_color * (color / 255.0);
         screen_coord = input_position.xy;
     }
   )";
@@ -58,6 +46,49 @@ constexpr std::string_view kPrePassFragmentShader = R"(
     void main() {
         vec4 color = texture(tex, tex_coord) * out_color;
         frag_color = color;
+    }
+  )";
+
+// Effects pass parameters as vertex colors, so successive draws can have
+// different strengths even when the renderer submits them in one batch.
+constexpr std::string_view kFlashFragmentShader = R"(
+    in vec2 tex_coord;
+    in vec4 out_color;
+    uniform sampler2D tex;
+    out vec4 frag_color;
+
+    void main() {
+        vec4 src = texture(tex, tex_coord);
+        frag_color = vec4(mix(src.rgb, vec3(src.a), out_color.r), src.a);
+    }
+  )";
+
+// A small bright-pass convolution for local light sources. Outside the
+// canvas sample transparent black, even for clamp-to-edge textures.
+constexpr std::string_view kBloomFragmentShader = R"(
+    in vec2 tex_coord;
+    in vec4 out_color;
+    uniform sampler2D tex;
+    out vec4 frag_color;
+
+    void main() {
+        vec2 texel = 1.0 / vec2(textureSize(tex, 0));
+        vec3 sum = vec3(0.0);
+        const float weights[5] = float[5](1.0, 4.0, 6.0, 4.0, 1.0);
+        for (int j = 0; j < 5; ++j) {
+            for (int i = 0; i < 5; ++i) {
+                vec2 uv = tex_coord + vec2(i - 2, j - 2) * texel;
+                vec3 rgb = texture(tex, uv).rgb;
+                if (all(greaterThanEqual(uv, vec2(0.0))) && all(lessThan(uv, vec2(1.0)))) {
+                    float peak = max(rgb.r, max(rgb.g, rgb.b));
+                    float bright = max(peak - out_color.g, 0.0) / max(peak, 0.001);
+                    sum += rgb * bright * weights[i] * weights[j];
+                }
+            }
+        }
+        // Premultiplied blending with zero alpha adds light without
+        // changing the coverage of the destination.
+        frag_color = vec4(sum * (out_color.r * 4.0 / 256.0), 0.0);
     }
   )";
 
@@ -123,23 +154,8 @@ constexpr std::string_view kPostPassFragmentShader = R"(
 
 // SDF fragment shader for distance-field text rendering.
 //
-// Samples the distance value from the SDF atlas and reconstructs a crisp glyph
-// edge using smoothstep. The key idea: dFdx/dFdy measure how fast the distance
-// changes across adjacent screen pixels (the screen-space gradient). This tells
-// us how "zoomed in" we are on the distance field, which lets us adapt the
-// anti-aliasing width so edges are always ~1px soft regardless of render size.
-//
-// - `dist`:      sampled distance from the SDF texture (0 = outside, 1 =
-// inside,
-//                0.5 = on the glyph edge)
-// - `grad`:      screen-space gradient magnitude — large when text is small on
-//                screen (each pixel spans many texels), small when text is
-//                large
-// - `w`:         half-width of the smoothstep transition band, capped at 0.065
-//                to keep edges crisp at large sizes where grad approaches zero
-// - `threshold`: shifted inward (below 0.5) at small sizes so thin strokes
-//                don't vanish — compensates for the gradient averaging away
-//                narrow features
+// Convert the atlas footprint to SDF units per screen pixel. Unlike
+// differentiating the sampled distance, this stays stable on narrow strokes.
 constexpr std::string_view kSDFFragmentShader = R"(
     out vec4 frag_color;
 
@@ -147,37 +163,51 @@ constexpr std::string_view kSDFFragmentShader = R"(
     in vec4 out_color;
 
     uniform sampler2D tex;
+    uniform float u_weight;
+    uniform float u_bevel;
     uniform float u_outline_thickness;
     uniform vec4 u_outline_color;
 
     void main() {
-        float dist = texture(tex, tex_coord).r;
-        float grad = length(vec2(dFdx(dist), dFdy(dist)));
-        // Cap transition width so large text keeps sharp edges. The 0.065 value
-        // was empirically tuned: small enough for crisp rendering at 100px+,
-        // large enough to avoid aliasing at moderate sizes.
-        float w = min(0.5 * grad, 0.065);
-        // Shift threshold inward at small sizes to keep thin strokes opaque.
-        float threshold = 0.5 - 0.15 * grad;
-        float alpha = smoothstep(threshold - w, threshold + w, dist);
-
-        // No outline: just apply the fill color with SDF-derived alpha.
+        vec2 atlas = vec2(textureSize(tex, 0));
+        vec2 dx = dFdx(tex_coord);
+        vec2 dy = dFdy(tex_coord);
+        // Match kOnEdge / kPadding in renderer.cc.
+        const float edge = 128.0 / 255.0;
+        float pixel = max(0.0001, max(length(dx * atlas), length(dy * atlas)) * edge / 6.0);
+        // At small sizes preserve stems that would land between pixel centers.
+        float threshold = edge - min(0.1 * pixel, 0.04);
+        // Positive weight expands stems. Stay inside the atlas padding.
+        if (u_weight != 0.0)
+            threshold = clamp(threshold - u_weight * pixel, min(threshold, 0.25 * pixel), 0.95);
+        // Four subpixel samples retain small counters and diagonal strokes.
+        vec2 a = (dx + dy) * 0.25;
+        vec2 b = (dx - dy) * 0.25;
+        vec4 dist = vec4(texture(tex, tex_coord + a).r,
+                         texture(tex, tex_coord - a).r,
+                         texture(tex, tex_coord + b).r,
+                         texture(tex, tex_coord - b).r);
+        vec4 coverage = clamp((dist - threshold) / pixel * 2.0 + 0.5, 0.0, 1.0);
+        float fill = dot(coverage, vec4(0.25)) * out_color.a;
+        vec3 face = out_color.rgb;
+        if (u_bevel > 0.0) {
+            // Window Y increases upwards. The +b sample is down and right.
+            float slope = clamp((dist.z - dist.w) / pixel * 1.4, -1.0, 1.0);
+            float depth = (dot(dist, vec4(0.25)) - threshold) / pixel;
+            float light = slope * u_bevel * (1.0 - smoothstep(0.0, 1.6, depth));
+            face = mix(face, light > 0.0 ? vec3(1.0) : vec3(0.0), abs(light));
+        }
         if (u_outline_thickness <= 0.0) {
-            frag_color = vec4(out_color.rgb, out_color.a * alpha);
+            frag_color = vec4(face, fill);
             return;
         }
-
-        // Composite fill over outline using premultiplied alpha blending.
-        float outline_dist = u_outline_thickness * grad;
-        float outline_threshold = threshold - outline_dist;
-        float outline_w = min(0.5 * grad, 0.08);
-        float outline_alpha = smoothstep(outline_threshold - outline_w,
-                                         outline_threshold + outline_w, dist);
-        float fill_a = out_color.a * alpha;
-        vec4 fill = vec4(out_color.rgb * fill_a, fill_a);
-        float ol_a = u_outline_color.a * outline_alpha;
-        vec4 ol = vec4(u_outline_color.rgb * ol_a, ol_a);
-        frag_color = fill + ol * (1.0 - fill.a);
+        float border = max(threshold - pixel * u_outline_thickness, 0.25 * pixel);
+        vec4 outer = clamp((dist - border) / pixel * 2.0 + 0.5, 0.0, 1.0);
+        float ring = dot(max(outer - coverage, vec4(0.0)), vec4(0.25)) * u_outline_color.a;
+        float alpha = fill + ring;
+        // The standard blend mode expects straight RGB and applies alpha once.
+        frag_color = vec4((face * fill + u_outline_color.rgb * ring)
+                          / max(alpha, 0.00001), alpha);
     }
   )";
 
@@ -237,6 +267,12 @@ Shaders::Shaders(Allocator* allocator)
   MUST(Compile(DbAssets::ShaderType::kFragment, "pre_pass.frag",
                kPrePassFragmentShader, kUseCache));
   MUST(Link("pre_pass", "pre_pass.vert", "pre_pass.frag", kUseCache));
+  MUST(Compile(DbAssets::ShaderType::kFragment, "fx_flash.frag",
+               kFlashFragmentShader, kUseCache));
+  MUST(Link("fx_flash", "pre_pass.vert", "fx_flash.frag", kUseCache));
+  MUST(Compile(DbAssets::ShaderType::kFragment, "fx_bloom.frag",
+               kBloomFragmentShader, kUseCache));
+  MUST(Link("fx_bloom", "pre_pass.vert", "fx_bloom.frag", kUseCache));
   MUST(Compile(DbAssets::ShaderType::kFragment, "sdf.frag", kSDFFragmentShader,
                kUseCache));
   MUST(Link("sdf", "pre_pass.vert", "sdf.frag", kUseCache));

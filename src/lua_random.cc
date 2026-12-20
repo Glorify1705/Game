@@ -23,27 +23,32 @@ const struct LuaApiFunction kRandomLib[] = {
        return 1;
      }},
     {"non_deterministic",
-     "Creates a random number generator from a non deterministic seed",
+     "Creates a fresh random stream, reproducible with --seed",
      {},
      {{"rng", "random number generator", "rng"}},
      [](lua_State* state) {
-       pcg_extras::seed_seq_from<std::random_device> seed_source;
        auto* handle =
            static_cast<pcg32*>(lua_newuserdata(state, sizeof(pcg64)));
-       handle->seed(seed_source);
+       auto* lua = Registry<Lua>::Retrieve(state);
+       if (lua->HasRandomSeed()) {
+         handle->seed(lua->NextRandomSeed());
+       } else {
+         pcg_extras::seed_seq_from<std::random_device> seed_source;
+         handle->seed(seed_source);
+       }
        luaL_getmetatable(state, "random_number_generator");
        lua_setmetatable(state, -2);
        return 1;
      }},
     {"sample",
      "Samples a random number generator in a range. "
-     "If no range is provided it uses 32 bit integers.",
+     "Without bounds, returns a fraction in [0, 1).",
      {{"rng", "rng from `from_seed` or `non_deterministic`", "rng"},
       {"start?", "start of the range to sample.", "number"},
-      {"end?",
+      {"upper?",
        "end of the range to sample. Must be provided if start is provided.",
        "number"}},
-     {{"result", "an integer in the range provided", "number"}},
+     {{"result", "a number in the given range", "number"}},
      [](lua_State* state) {
        auto* handle = static_cast<pcg32*>(
            luaL_checkudata(state, 1, "random_number_generator"));

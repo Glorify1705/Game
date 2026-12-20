@@ -1,9 +1,11 @@
 #include "lua_data.h"
 
-#include <lua.h>
 #include <lauxlib.h>
+#include <lua.h>
 
 #include "libraries/lua-protobuf/lua_pb.h"
+#include "libraries/rapidhash.h"
+#include "lua_bytebuffer.h"
 
 namespace G {
 namespace {
@@ -16,6 +18,30 @@ namespace {
 // G.data.fields(typename) → iterator
 
 const struct LuaApiFunction kDataLib[] = {
+    {"hash",
+     "Computes a hash of a string or byte buffer",
+     {{"data", "a string or byte_buffer to hash", "string|byte_buffer"}},
+     {{"hash", "the hash value", "number"}},
+     [](lua_State* state) {
+       std::string_view contents;
+       switch (lua_type(state, 1)) {
+         case LUA_TSTRING:
+           contents = GetLuaString(state, 1);
+           break;
+         case LUA_TUSERDATA: {
+           auto* buf = static_cast<ByteBuffer*>(
+               luaL_checkudata(state, 1, "byte_buffer"));
+           contents = std::string_view(
+               reinterpret_cast<const char*>(buf->contents), buf->size);
+         }; break;
+         default:
+           LUA_ERROR(state, "Argument 1 cannot be hashed");
+       }
+       lua_pushnumber(state, rapidhash_withSeed(contents.data(),
+                                                contents.size(), 0xC0D315D474));
+       return 1;
+     }},
+
     {"encode",
      "Encodes a Lua table to binary protobuf bytes",
      {{"typename", "fully qualified protobuf message name", "string"},

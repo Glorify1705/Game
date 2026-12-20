@@ -244,9 +244,8 @@ Touch::Slot* Touch::AllocSlot(int64_t id) {
 FVec2 Touch::SlotPosition(const Slot& slot) const {
   // Test-mode injections are already viewport coordinates.
   if (test_mode_) return slot.position;
-  const FVec2 window_pos(slot.position.x * window_size_.x,
-                         slot.position.y * window_size_.y);
-  return MapWindowToViewport(window_pos, window_size_, viewport_size_);
+  return mapping_.ToGame(FVec(slot.position.x * mapping_.window.x,
+                              slot.position.y * mapping_.window.y));
 }
 
 void Touch::InitForFrame() {

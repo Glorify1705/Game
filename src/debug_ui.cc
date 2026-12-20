@@ -88,10 +88,11 @@ void DebugUI::Init(SDL_Window* window, SDL_GLContext gl_context) {
 }
 
 void DebugUI::Shutdown() {
-  if (!initialized_) return;
+  if (g_debug_ui != this) return;
   SetLogSink(g_original_sink);
   g_debug_ui = nullptr;
   g_original_sink = nullptr;
+  if (!initialized_) return;
   ImGui_ImplOpenGL3_Shutdown();
   ImGui_ImplSDL3_Shutdown();
   ImGui::DestroyContext();

@@ -6,6 +6,7 @@
 #include "array.h"
 #include "blob_store.h"
 #include "cli.h"
+#include "cli_metadata.h"
 #include "config.h"
 #include "defer.h"
 #include "error.h"
@@ -268,66 +269,19 @@ int PackageForWeb(const char* output_dir, const char* engine_binary,
   return 0;
 }
 
-void PrintHelp() {
-  printf("Usage: game package [directory] [options]\n");
-  printf("\n");
-  printf("Packages a game project for distribution. Asset metadata goes\n");
-  printf("into a SQLite database, asset contents into a content-addressed\n");
-  printf("assets.zip, and the engine binary is copied alongside them.\n");
-  printf("\n");
-  printf("Arguments:\n");
-  printf(
-      "  directory             Project directory (default: current "
-      "directory)\n");
-  printf("\n");
-  printf("Options:\n");
-  printf("  -o, --output <dir>    Output directory (default: dist)\n");
-  printf(
-      "  --name <name>         Override binary name (default: from "
-      "conf.json)\n");
-  printf(
-      "  --engine-binary <path>  Use a specific engine binary instead of "
-      "self\n");
-  printf("  --target <native|web> Package for desktop (default) or browser\n");
-  printf("  --strip               Strip debug symbols from the binary\n");
-  printf(
-      "  --sfx                 Build a self-extracting archive (requires "
-      "7z)\n");
-}
-
 }  // namespace
 
 int CmdPackage(Slice<const char*> args, Allocator* allocator) {
-  const char* source_directory = ".";
-  const char* output_dir = "dist";
-  const char* name_override = nullptr;
-  const char* engine_binary = nullptr;
-  const char* target = "native";
-  bool strip = false;
-  bool sfx = false;
-
-  for (size_t i = 1; i < args.size(); ++i) {
-    std::string_view arg = args[i];
-    if (arg == "--help" || arg == "-h") {
-      PrintHelp();
-      return 0;
-    }
-    if ((arg == "-o" || arg == "--output") && i + 1 < args.size()) {
-      output_dir = args[++i];
-    } else if (arg == "--name" && i + 1 < args.size()) {
-      name_override = args[++i];
-    } else if (arg == "--engine-binary" && i + 1 < args.size()) {
-      engine_binary = args[++i];
-    } else if (arg == "--target" && i + 1 < args.size()) {
-      target = args[++i];
-    } else if (arg == "--strip") {
-      strip = true;
-    } else if (arg == "--sfx") {
-      sfx = true;
-    } else if (arg[0] != '-') {
-      source_directory = args[i];
-    }
-  }
+  CliArgs cli;
+  if (!cli.Parse(args)) return 1;
+  if (cli.help) return CmdHelp("game", args[0]);
+  const char* source_directory = cli.positional ? cli.positional : ".";
+  const char* output_dir = cli.Get("output", "dist");
+  const char* name_override = cli.Get("name");
+  const char* engine_binary = cli.Get("engine-binary");
+  const char* target = cli.Get("target", "native");
+  bool strip = cli.Get("strip");
+  bool sfx = cli.Get("sfx");
 
   const bool web = std::string_view(target) == "web";
   if (!web && std::string_view(target) != "native") {
@@ -375,7 +329,11 @@ int CmdPackage(Slice<const char*> args, Allocator* allocator) {
 
   // Create output directory.
   LOG("Creating output directory: ", output_dir);
-  MUST(MakeDirs(output_dir));
+  if (MakeDirs(output_dir).is_error() || !DirectoryExists(output_dir)) {
+    fprintf(stderr, "Error: cannot create output directory '%s'.\n",
+            output_dir);
+    return 1;
+  }
 
   // Pack assets into the database.
   CmdBuffer db_path(output_dir, "/assets.sqlite3");

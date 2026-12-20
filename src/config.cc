@@ -51,6 +51,8 @@ void LoadConfig(std::string_view json_configuration, GameConfig* config,
       config->msaa_samples = yyjson_get_int(value);
     } else if (k == "borderless") {
       config->borderless = yyjson_get_bool(value);
+    } else if (k == "resizable") {
+      config->resizable = yyjson_get_bool(value);
     } else if (k == "centered") {
       config->centered = yyjson_get_bool(value);
     } else if (k == "fullscreen") {

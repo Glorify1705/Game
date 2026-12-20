@@ -2,6 +2,8 @@
 
 #include <SDL3/SDL.h>
 
+#include "game_parameters.h"
+#include "lua_json.h"
 #include "thread.h"
 #include "zone_stats.h"
 
@@ -58,6 +60,30 @@ const struct LuaApiFunction kSystemLib[] = {
          buf.Append("Could not open ", url, ": ", SDL_GetError());
          lua_pushstring(state, SDL_GetError());
        }
+       return 1;
+     }},
+    {"param",
+     "Read a --set override or return the default. Types must match.",
+     {{"name", "parameter identifier", "string"},
+      {"fallback", "default value", "number|boolean|string"}},
+     {{"value", "effective value", "number|boolean|string"}},
+     [](lua_State* state) {
+       luaL_checktype(state, 1, LUA_TSTRING);
+       const auto name = GetLuaString(state, 1);
+       const int type = lua_type(state, 2);
+       if (type != LUA_TNUMBER && type != LUA_TBOOLEAN && type != LUA_TSTRING)
+         return luaL_argerror(state, 2, "expected a number, boolean or string");
+       auto* params = Registry<Lua>::Retrieve(state)->Parameters();
+       auto* entry = params ? params->Find(name) : nullptr;
+       if (!entry) {
+         lua_pushvalue(state, 2);
+         return 1;
+       }
+       entry->used = true;
+       LuaPushJsonValue(state, yyjson_doc_get_root(entry->value));
+       if (lua_type(state, -1) != type)
+         return luaL_error(state, "--set %s expects a %s", name.data(),
+                           lua_typename(state, type));
        return 1;
      }},
     {"cli_arguments",

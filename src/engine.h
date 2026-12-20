@@ -41,10 +41,13 @@ struct Engine {
   ~Engine() = default;
 
   // Registers Lua bindings and asset loaders, loads assets.
-  void Initialize();
+  void Initialize(bool temporary_save = false);
 
   // Resets per-frame state (frame allocator, input devices).
   void StartFrame();
+
+  // Synchronizes presentation and input with SDL after window changes.
+  void RefreshWindowSize();
 
   // Forwards an SDL event to input subsystems and Lua callbacks.
   void HandleEvent(const SDL_Event& event);

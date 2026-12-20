@@ -25,6 +25,9 @@ extern "C" {
 
 namespace G {
 
+struct GameParameters;
+struct TestReport;
+
 class LuaStackCheck {
  public:
   explicit LuaStackCheck(lua_State* s, const char* file, size_t line)
@@ -104,6 +107,8 @@ USERDATA_ENTRY(FMat4x4, "fmat4x4");
 USERDATA_ENTRY(DbAssets::Sprite, "asset_sprite_ptr");
 USERDATA_ENTRY(ByteBuffer, "byte_buffer");
 USERDATA_ENTRY(Canvas, "canvas");
+struct EffectTrail;
+USERDATA_ENTRY(EffectTrail, "effect_trail");
 
 #undef USERDATA_ENTRY
 
@@ -374,10 +379,27 @@ class Lua {
   void Stop() { stopped_ = true; }
   bool Stopped() const { return stopped_; }
 
-  // Looks up `_Game.test_inputs`, creates a Lua coroutine bound to it, and
-  // anchors it in the registry so it isn't collected. No-op if `test_inputs`
-  // is missing or not a function. Must be called after `Init()`.
-  void StartTestCoroutine();
+  // Start the default or named test after Init. Missing tests exit with 2.
+  void StartTestCoroutine(const char* scenario = nullptr);
+
+  // Borrowed from the game context for runs writing results.json.
+  void SetTestReport(TestReport* report) { test_report_ = report; }
+  TestReport* Report() const { return test_report_; }
+
+  // Set before loading scripts so init can detect synthetic input.
+  void EnableTestMode() { test_mode_ = true; }
+  // Test mode includes initialization and teardown.
+  bool InTestMode() const { return test_mode_; }
+
+  // Derive distinct default G.random streams for a reproducible run.
+  void SetRandomSeed(uint32_t seed) {
+    seeded_ = true;
+    next_seed_ = seed;
+  }
+  // Leave explicit from_seed calls independent of the run seed.
+  bool HasRandomSeed() const { return seeded_; }
+  // Each implicit generator consumes one seed.
+  uint64_t NextRandomSeed() { return next_seed_++; }
 
   // Resumes the test coroutine for one step. Sets stopped_ + test_exit_code_
   // when the coroutine finishes (0 on success, 1 on error). No-op if no
@@ -423,6 +445,9 @@ class Lua {
     real_dt_ = real_dt;
   }
 
+  void SetParameters(GameParameters* params) { parameters_ = params; }
+  GameParameters* Parameters() const { return parameters_; }
+
   size_t argc() const { return args_.size(); }
   std::string_view argv(size_t i) const { return args_[i]; }
 
@@ -449,6 +474,7 @@ class Lua {
   // Pushes the active scene table or _Game onto the Lua stack.
   void PushCallbackTarget();
 
+  friend void AddEffectsLibrary(Lua* lua);
   friend void AddGraphicsLibrary(Lua* lua);
   friend void AddMathLibrary(Lua* lua);
   friend void AddRandomLibrary(Lua* lua);
@@ -511,6 +537,7 @@ class Lua {
     AddLibraryWithMetadata(name, Slice<const LuaApiFunction>(funcs, N));
   }
 
+  GameParameters* parameters_ = nullptr;
   Slice<const char*> args_;
 
   lua_State* state_ = nullptr;
@@ -560,7 +587,11 @@ class Lua {
   int test_co_ref_ = LUA_NOREF;
   // Exit code reported by RunGame when --test is used: 0 on coroutine
   // success, 1 if it errored or the engine quit before it finished.
-  int test_exit_code_ = 0;
+  int test_exit_code_ = 1;
+  bool test_mode_ = false;
+  TestReport* test_report_ = nullptr;
+  bool seeded_ = false;
+  uint64_t next_seed_ = 0;
   // Frames remaining before the next ResumeTestCoroutine actually resumes.
   // Set from the value passed to lua_yield (e.g. by G.test.wait_frames).
   int test_co_wait_frames_ = 0;

@@ -92,7 +92,22 @@ set(SDL_DISABLE_INSTALL ON CACHE BOOL "" FORCE)
 set(SDL_ALSA_SHARED OFF CACHE BOOL "" FORCE)
 set(SDL_PULSEAUDIO_SHARED OFF CACHE BOOL "" FORCE)
 set(SDL_X11_SHARED OFF CACHE BOOL "" FORCE)
+set(SDL_WAYLAND_SHARED OFF CACHE BOOL "" FORCE)
 add_subdirectory(libraries/SDL3 EXCLUDE_FROM_ALL SYSTEM)
+
+# SDL can accept SDL_WAYLAND=ON and still omit the driver if detection fails.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING
+   AND SDL_WAYLAND AND NOT "$ENV{WAYLAND_DISPLAY}" STREQUAL "")
+  get_directory_property(game_has_wayland DIRECTORY libraries/SDL3
+                         DEFINITION SDL_VIDEO_DRIVER_WAYLAND)
+  if(NOT game_has_wayland)
+    message(WARNING
+      "SDL was built without Wayland support in a Wayland session. "
+      "Refresh the dev shell and check wayland-scanner and the pkg-config "
+      "entries for wayland-client, wayland-egl, wayland-cursor, egl and xkbcommon. "
+      "Offscreen tests can still pass without a desktop video driver.")
+  endif()
+endif()
 
 if(ENABLE_IMGUI)
     add_subdirectory(libraries/imgui EXCLUDE_FROM_ALL SYSTEM)
@@ -186,6 +201,19 @@ add_custom_command(
     DEPENDS "${PROJECT_SOURCE_DIR}/libraries/lua-protobuf/protoc.lua"
     COMMENT "Embedding protoc.lua")
 
+# Ship the Lua starters in the CLI, including when run outside the checkout.
+foreach(starter IN ITEMS kit arena platformer arcade)
+  set(header "${CMAKE_CURRENT_BINARY_DIR}/starter_${starter}.h")
+  set(script "${PROJECT_SOURCE_DIR}/templates/${starter}.lua")
+  add_custom_command(
+      OUTPUT "${header}"
+      COMMAND "${CMAKE_COMMAND}" "-DINPUT=${script}" "-DOUTPUT=${header}"
+          "-DVARNAME=starter_${starter}" -P "${PROJECT_SOURCE_DIR}/cmake/EmbedFile.cmake"
+      DEPENDS "${script}" "${PROJECT_SOURCE_DIR}/cmake/EmbedFile.cmake"
+      VERBATIM)
+  list(APPEND STARTER_HEADERS "${header}")
+endforeach()
+
 # Embed the web HTML shell for `game package --target web`.
 add_custom_command(
     OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/web_shell_html.h"
@@ -235,6 +263,7 @@ set(ENGINE_SRCS
     src/lua_camera.cc
     src/lua_collision.cc
     src/lua_filesystem.cc
+    src/lua_effects.cc
     src/lua_graphics.cc
     src/lua_input.cc
     src/lua_json.cc
@@ -265,6 +294,9 @@ set(ENGINE_SRCS
     src/xml.cc
     src/zip_writer.cc
     src/packer.cc
+    src/cmd_api.cc
+    src/cmd_check.cc
+    src/lua_check.cc
     src/cmd_atlas.cc
     src/cmd_clean.cc
     src/cmd_completions.cc
@@ -274,6 +306,8 @@ set(ENGINE_SRCS
     src/cmd_init.cc
     src/cmd_package.cc
     src/cmd_run.cc
+    src/cmd_simulate.cc
+    src/game_parameters.cc
     src/cmd_stubs.cc
     src/cmd_version.cc
     src/lua_data.cc
@@ -289,7 +323,7 @@ set(ENGINE_SRCS
     $<$<BOOL:${ENABLE_IMGUI}>:src/physics_debug_draw.cc>
     libraries/lua-protobuf/pb.c)
 
-add_library(engine STATIC ${ENGINE_SRCS} "${CMAKE_CURRENT_BINARY_DIR}/protoc_lua.h"
+add_library(engine STATIC ${ENGINE_SRCS} ${STARTER_HEADERS} "${CMAKE_CURRENT_BINARY_DIR}/protoc_lua.h"
     "${CMAKE_CURRENT_BINARY_DIR}/web_shell_html.h")
 
 target_compile_features(engine PUBLIC cxx_std_17)
@@ -359,6 +393,18 @@ target_link_libraries(engine PUBLIC
 add_executable(Game src/game.cc)
 set_target_properties(Game PROPERTIES OUTPUT_NAME "game")
 target_link_libraries(Game PRIVATE engine)
+
+# The Nix dev shell's GL loader can miss Mesa when /dev/dri is unavailable.
+# Include a compatible Mesa vendor for NixOS desktops and offscreen runs.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  set(DEV_MESA_ICD "${PROJECT_SOURCE_DIR}/.devenv/profile/share/glvnd/egl_vendor.d/50_mesa.json")
+  if(EXISTS "${DEV_MESA_ICD}")
+    get_filename_component(DEV_MESA_ICD "${DEV_MESA_ICD}" REALPATH)
+    get_filename_component(DEV_MESA_DIR "${DEV_MESA_ICD}" DIRECTORY)
+    target_compile_definitions(Game PRIVATE GAME_MESA_ICD="${DEV_MESA_ICD}"
+                                            GAME_MESA_DIR="${DEV_MESA_DIR}")
+  endif()
+endif()
 
 target_compile_options(Game PRIVATE
     $<${IS_GCC_LIKE}:-Wall;-Wextra;-Werror;-fno-exceptions;-fno-rtti>
@@ -455,6 +501,7 @@ if(NOT CMAKE_CROSSCOMPILING)
       tests/test_stats.cc
       tests/test_xml.cc
       tests/test_qoa.cc
+      tests/test_sound.cc
       tests/test_zip_writer.cc
       tests/test_blob_store.cc
       tests/test_packer.cc

@@ -3,6 +3,7 @@
 #include <SDL3/SDL.h>
 
 #include <algorithm>
+#include <cmath>
 
 #include "allocators.h"
 #include "clock.h"
@@ -14,6 +15,27 @@
 
 namespace G {
 namespace {
+
+std::string_view CheckText(lua_State* state, int index) {
+  if (lua_type(state, index) != LUA_TUSERDATA)
+    return GetLuaString(state, index);
+  const auto* buf = AsUserdata<ByteBuffer>(state, index);
+  return {reinterpret_cast<const char*>(buf->contents), buf->size};
+}
+
+float CheckStyleNumber(lua_State* state, int index, float low, float high) {
+  const float value = luaL_checknumber(state, index);
+  if (!std::isfinite(value) || value < low || value > high)
+    luaL_argerror(state, index, "text style value out of range");
+  return value;
+}
+
+Color CheckStyleColor(lua_State* state) {
+  auto channel = [state](int index) {
+    return static_cast<uint8_t>(CheckStyleNumber(state, index, 0, 255));
+  };
+  return Color{channel(1), channel(2), channel(3), channel(4)};
+}
 
 static const LuaApiFunction kGraphicsLib[] = {
     {"clear",
@@ -171,7 +193,7 @@ static const LuaApiFunction kGraphicsLib[] = {
        return 0;
      }},
     {"set_color",
-     "Set the global context color for all subsequent operations",
+     "Set the drawing color by name or with RGBA channels from 0 to 255",
      {{"1:color", "a string representing a color name", "string"},
       {"2:r", "r component of the RGBA for the color", "number"},
       {"2:g", "g component of the RGBA for the color", "number"},
@@ -329,6 +351,45 @@ static const LuaApiFunction kGraphicsLib[] = {
        renderer->DrawEllipse(center, rx, ry);
        return 0;
      }},
+    {"draw_gradient_rect",
+     "Draws a vertical gradient from the current color at y1 to the specified "
+     "RGBA at y2. Preserves the drawing color.",
+     {{"x1", "Left edge", "number"},
+      {"y1", "Top edge", "number"},
+      {"x2", "Right edge", "number"},
+      {"y2", "Bottom edge", "number"},
+      {"r", "Bottom red (0-255)", "number"},
+      {"g", "Bottom green (0-255)", "number"},
+      {"b", "Bottom blue (0-255)", "number"},
+      {"a", "Bottom alpha (0-255)", "number"}},
+     {},
+     [](lua_State* state) {
+       const auto start = CheckVec2(state, 1);
+       const auto end = CheckVec2(state, 3);
+       Registry<Renderer>::Retrieve(state)->DrawGradientRect(
+           start, end, CheckColor(state, 5));
+       return 0;
+     }},
+    {"draw_radial_gradient",
+     "Fills an ellipse from the current color at its center to the given RGBA "
+     "at its rim. Preserves the drawing color.",
+     {{"x", "Center X", "number"},
+      {"y", "Center Y", "number"},
+      {"rx", "Horizontal radius", "number"},
+      {"ry", "Vertical radius", "number"},
+      {"r", "Rim red (0-255)", "number"},
+      {"g", "Rim green (0-255)", "number"},
+      {"b", "Rim blue (0-255)", "number"},
+      {"a", "Rim alpha (0-255)", "number"}},
+     {},
+     [](lua_State* state) {
+       const FVec2 center = CheckVec2(state, 1);
+       const float rx = luaL_checknumber(state, 3);
+       const float ry = luaL_checknumber(state, 4);
+       Registry<Renderer>::Retrieve(state)->DrawRadialGradient(
+           center, rx, ry, CheckColor(state, 5));
+       return 0;
+     }},
     {"draw_ellipse_outline",
      "Draws an outlined ellipse with the global context color",
      {{"x", "x position of the center", "number"},
@@ -484,15 +545,7 @@ static const LuaApiFunction kGraphicsLib[] = {
        std::string_view font = GetLuaString(state, 1);
        const uint32_t font_size = luaL_checkinteger(state, 2);
        const FVec2 pos = CheckVec2(state, 4);
-       if (lua_type(state, 3) == LUA_TSTRING) {
-         std::string_view text = GetLuaString(state, 3);
-         renderer->DrawString(font, font_size, text, pos);
-       } else if (lua_type(state, 3) == LUA_TUSERDATA) {
-         auto* buf = AsUserdata<ByteBuffer>(state, 3);
-         std::string_view text(reinterpret_cast<const char*>(buf->contents),
-                               buf->size);
-         renderer->DrawString(font, font_size, text, pos);
-       }
+       renderer->DrawString(font, font_size, CheckText(state, 3), pos);
        return 0;
      }},
     {"text_dimensions",
@@ -512,8 +565,8 @@ static const LuaApiFunction kGraphicsLib[] = {
        auto* renderer = Registry<Renderer>::Retrieve(state);
        std::string_view font = GetLuaString(state, 1);
        const uint32_t font_size = luaL_checkinteger(state, 2);
-       std::string_view text = GetLuaString(state, 3);
-       const IVec2 result = renderer->TextDimensions(font, font_size, text);
+       const IVec2 result =
+           renderer->TextDimensions(font, font_size, CheckText(state, 3));
        lua_pushinteger(state, result.x);
        lua_pushinteger(state, result.y);
        return 2;
@@ -667,6 +720,83 @@ static const LuaApiFunction kGraphicsLib[] = {
                                    max_width, align);
        return 0;
      }},
+    {"set_text_spacing",
+     "Sets extra logical pixels between glyphs for drawing, measuring and "
+     "wrapping. Zero restores font spacing.",
+     {{"pixels", "Letter spacing in pixels", "number"}},
+     {},
+     [](lua_State* state) {
+       const float pixels = luaL_checknumber(state, 1);
+       if (!std::isfinite(pixels))
+         return luaL_argerror(state, 1, "expected finite spacing");
+       Registry<Renderer>::Retrieve(state)->SetTextSpacing(pixels);
+       return 0;
+     }},
+    {"set_text_weight",
+     "Expand or thin glyph strokes in screen pixels without changing spacing.",
+     {{"pixels", "Stroke adjustment (-1 to 2), zero restores normal weight",
+       "number"}},
+     {},
+     [](lua_State* state) {
+       Registry<Renderer>::Retrieve(state)->SetTextWeight(
+           CheckStyleNumber(state, 1, -1, 2));
+       return 0;
+     }},
+    {"set_text_bevel",
+     "Light glyph edges from the upper left. Zero disables the bevel.",
+     {{"strength", "Highlight and shade intensity (0 to 1)", "number"}},
+     {},
+     [](lua_State* state) {
+       Registry<Renderer>::Retrieve(state)->SetTextBevel(
+           CheckStyleNumber(state, 1, 0, 1));
+       return 0;
+     }},
+    {"set_text_gradient",
+     "Tint the bottom of each glyph. The top uses the current text color.",
+     {{"r", "Red (0-255)", "number"},
+      {"g", "Green (0-255)", "number"},
+      {"b", "Blue (0-255)", "number"},
+      {"strength", "Tint strength (0-255)", "number"}},
+     {},
+     [](lua_State* state) {
+       Registry<Renderer>::Retrieve(state)->SetTextGradient(
+           CheckStyleColor(state));
+       return 0;
+     }},
+    {"clear_text_gradient",
+     "Restore solid glyph fills.",
+     {},
+     {},
+     [](lua_State* state) {
+       Registry<Renderer>::Retrieve(state)->SetTextGradient(Color::Zero());
+       return 0;
+     }},
+    {"set_text_shadow",
+     "Draw a shadow behind subsequent text using a logical pixel offset.",
+     {{"r", "Red (0-255)", "number"},
+      {"g", "Green (0-255)", "number"},
+      {"b", "Blue (0-255)", "number"},
+      {"a", "Opacity (0-255)", "number"},
+      {"dx", "Horizontal offset", "number"},
+      {"dy", "Vertical offset", "number"}},
+     {},
+     [](lua_State* state) {
+       const auto color = CheckStyleColor(state);
+       const auto offset = CheckVec2(state, 5);
+       if (!std::isfinite(offset.x) || !std::isfinite(offset.y))
+         return luaL_error(state, "expected finite shadow offset");
+       Registry<Renderer>::Retrieve(state)->SetTextShadow(color, offset);
+       return 0;
+     }},
+    {"clear_text_shadow",
+     "Disable text shadows.",
+     {},
+     {},
+     [](lua_State* state) {
+       Registry<Renderer>::Retrieve(state)->SetTextShadow(Color::Zero(),
+                                                          FVec(0, 0));
+       return 0;
+     }},
     {"set_text_outline",
      "Sets the outline color and thickness for subsequent SDF text draws.",
      {{"r", "Red component (0-255)", "number"},
@@ -746,10 +876,8 @@ static const LuaApiFunction kGraphicsLib[] = {
     {"new_shader",
      "Creates a new shader with a given name and source code, compiling it in "
      "the GPU",
-     {{"shader?",
-       "Shader to attach, if nothing is passed then pre_pass.frag will be "
-       "passed",
-       "string"}},
+     {{"name", "shader name ending in .vert or .frag", "string"},
+      {"source", "shader source code", "string"}},
      {},
      [](lua_State* state) {
        auto* shaders = Registry<Shaders>::Retrieve(state);
@@ -964,7 +1092,7 @@ static const LuaApiFunction kGraphicsLib[] = {
      "Set the blend mode for subsequent drawing operations",
      {{"mode",
        "Blend mode: 'alpha' (default), 'add' (additive), 'multiply', or "
-       "'replace'",
+       "'replace', or 'premultiplied' for transparent canvases",
        "string"}},
      {},
      [](lua_State* state) {
@@ -1072,7 +1200,7 @@ static const LuaApiFunction kGraphicsLib[] = {
          h = luaL_checknumber(state, 6);
        }
        auto* batch = Registry<BatchRenderer>::Retrieve(state);
-       batch->SetActiveTexture(c->texture_unit);
+       Registry<Renderer>::Retrieve(state)->SetCanvasTexture(*c);
        // Y-flip the UVs: canvas textures have bottom-up origin.
        FVec2 p0 = pos;
        FVec2 p1 = FVec(pos.x + w, pos.y + h);
@@ -1220,7 +1348,26 @@ LuaLibraryDef GetGraphicsLibraryDef() {
       {"graphics", kGraphicsLib, std::size(kGraphicsLib)},
       {"window", kWindowLib, std::size(kWindowLib)},
   };
-  return {kLibs, std::size(kLibs), nullptr, 0};
+  static const LuaUserdataMethod methods[] = {
+      {"dimensions",
+       "Returns canvas dimensions in pixels",
+       {},
+       {{"width", "width in pixels", "integer"},
+        {"height", "height in pixels", "integer"}}},
+      {"width",
+       "Returns canvas width",
+       {},
+       {{"width", "width in pixels", "integer"}}},
+      {"height",
+       "Returns canvas height",
+       {},
+       {{"height", "height in pixels", "integer"}}},
+  };
+  static const LuaUserdataType types[] = {
+      {"canvas", "canvas", "An offscreen drawing surface", nullptr, 0, methods,
+       std::size(methods)},
+  };
+  return {kLibs, std::size(kLibs), types, std::size(types)};
 }
 
 }  // namespace G

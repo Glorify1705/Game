@@ -3,8 +3,10 @@
 #include <string_view>
 
 #include "cli.h"
+#include "cli_metadata.h"
 #include "error.h"
 #include "game.h"
+#include "game_parameters.h"
 #include "libraries/sqlite3.h"
 #include "logging.h"
 #include "memory_budgets.h"
@@ -16,57 +18,62 @@
 
 namespace G {
 
-namespace {
-
-void PrintHelp() {
-  printf("Usage: game run [directory] [options] [-- game-args...]\n");
-  printf("\n");
-  printf("Runs a game project with hot-reload support.\n");
-  printf("\n");
-  printf("Arguments:\n");
-  printf(
-      "  directory           Project directory (default: current directory)\n");
-  printf("\n");
-  printf("Options:\n");
-  printf("  --no-hotreload      Disable file watching and hot-reload\n");
-  printf(
-      "  --clean             Delete the cached asset database before "
-      "running\n");
-  printf("  --test              Run in test mode (implies --no-hotreload)\n");
-  printf("  --                  Pass remaining arguments to the game script\n");
-}
-
-}  // namespace
-
 int CmdRun(Slice<const char*> args, Allocator* allocator) {
-  const char* source_directory = ".";
-  bool hotreload = true;
-  bool clean = false;
-  bool test_mode = false;
-  Slice<const char*> game_args;
-
-  // Parse arguments: game run [dir] [--flags] [-- game-args...]
-  for (size_t i = 1; i < args.size(); ++i) {
-    std::string_view arg = args[i];
-    if (arg == "--help" || arg == "-h") {
-      PrintHelp();
-      return 0;
-    }
-    if (arg == "--") {
-      game_args = {args.data() + i + 1, args.size() - i - 1};
-      break;
-    }
-    if (arg == "--no-hotreload") {
-      hotreload = false;
-    } else if (arg == "--clean") {
-      clean = true;
-    } else if (arg == "--test") {
-      test_mode = true;
-      hotreload = false;
-    } else if (arg[0] != '-') {
-      source_directory = args[i];
-    }
+  CliArgs cli;
+  GameParameters parameters(allocator);
+  if (!cli.Parse(args, &parameters)) return 1;
+  if (cli.help) return CmdHelp("game", args[0]);
+  const char* source_directory = cli.positional ? cli.positional : ".";
+  const bool clean = cli.Get("clean") != nullptr;
+  GameOptions opts;
+  opts.parameters = &parameters;
+  opts.scenario = cli.Get("scenario");
+  opts.test_mode = opts.scenario || cli.Get("test");
+  opts.headless = cli.Get("headless") != nullptr;
+  opts.no_vsync = opts.headless || cli.Get("no-vsync");
+  opts.seeded = cli.Get("seed") != nullptr;
+  if (opts.seeded && !ParseUnsigned(cli.Get("seed"), &opts.seed)) {
+    fprintf(stderr, "Error: --seed expects an unsigned 32-bit integer.\n");
+    return 1;
   }
+  if (cli.Get("frames") &&
+      (!ParseUnsigned(cli.Get("frames"), &opts.frames) || !opts.frames)) {
+    fprintf(stderr, "Error: --frames expects a positive 32-bit integer.\n");
+    return 1;
+  }
+  DynArray<uint32_t> captures(allocator);
+  if (const char* list = cli.Get("capture")) {
+    std::string_view rest = list;
+    uint32_t previous = 0;
+    while (true) {
+      size_t comma = rest.find(',');
+      uint32_t frame = 0;
+      if (!ParseUnsigned(rest.substr(0, comma), &frame) || frame <= previous ||
+          (opts.frames && frame > opts.frames)) {
+        fprintf(stderr,
+                "Error: --capture needs increasing positive frames within the "
+                "frame limit.\n");
+        return 1;
+      }
+      captures.Push(frame);
+      previous = frame;
+      if (comma == std::string_view::npos) break;
+      rest.remove_prefix(comma + 1);
+    }
+    opts.captures = {captures.data(), captures.size()};
+    if (!opts.frames && !opts.test_mode) opts.frames = previous;
+  }
+  if (!opts.Automated() && (opts.headless || cli.Get("output"))) {
+    fprintf(stderr,
+            "Error: --output and --headless require --frames, --capture or "
+            "--test or --scenario.\n");
+    return 1;
+  }
+  if (opts.scenario || opts.frames || opts.headless || !captures.empty() ||
+      cli.Get("output"))
+    opts.output = cli.Get("output", "artifacts");
+  opts.hotreload = !opts.Automated() && !cli.Get("no-hotreload");
+  opts.args = cli.forwarded;
 
   // Verify the project directory exists.
   if (!DirectoryExists(source_directory)) {
@@ -82,6 +89,13 @@ int CmdRun(Slice<const char*> args, Allocator* allocator) {
             "Error: no game project found in '%s'.\n"
             "No conf.json file. Run 'game init' first.\n",
             source_directory);
+    return 1;
+  }
+
+  if (opts.output &&
+      (MakeDirs(opts.output).is_error() || !DirectoryExists(opts.output))) {
+    fprintf(stderr, "Error: cannot create output directory '%s'.\n",
+            opts.output);
     return 1;
   }
 
@@ -121,13 +135,9 @@ int CmdRun(Slice<const char*> args, Allocator* allocator) {
   sqlite3_busy_timeout(db, /*ms=*/1000);
   InitializeAssetDb(db);
 
-  // Build GameOptions and run.
-  GameOptions opts;
+  // Run with the validated options.
   opts.source_directory = source_directory;
   opts.blob_source = blobs_dir.str();
-  opts.hotreload = hotreload;
-  opts.test_mode = test_mode;
-  opts.args = game_args;
   opts.all_args = args;
 
   return RunGame(opts, db);

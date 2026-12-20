@@ -3,6 +3,7 @@
 #include <cmath>
 
 #include "assets.h"
+#include "sdl_init.h"
 
 namespace G {
 
@@ -407,6 +408,31 @@ void Sound::LoadSound(const DbAssets::Sound& sound) {
   }
 }
 
+void MasterLimiter::Process(float* samples, size_t frames, size_t channels,
+                            float volume) {
+  // Immediately catch transients, hold for 10 ms across waveform zero
+  // crossings, then recover exponentially with a 120 ms time constant.
+  constexpr float kRelease = 1.0f / (0.120f * kAudioSampleRate);
+  for (size_t frame = 0; frame < frames; ++frame, samples += channels) {
+    float peak = 0.0f;
+    for (size_t ch = 0; ch < channels; ++ch) {
+      samples[ch] *= volume;
+      peak = std::max(peak, std::abs(samples[ch]));
+    }
+    if (hold_ > 0) {
+      --hold_;
+    } else {
+      gain_ += (1.0f - gain_) * kRelease;
+      if (gain_ > 0.9998f) gain_ = 1.0f;
+    }
+    if (peak * gain_ > kCeiling) {
+      gain_ = kCeiling / peak;
+      hold_ = kAudioSampleRate / 100;
+    }
+    for (size_t ch = 0; ch < channels; ++ch) samples[ch] *= gain_;
+  }
+}
+
 void Sound::SoundCallback(float* result, size_t samples_per_channel,
                           size_t channels) {
   LockMutex l(mu_);
@@ -419,9 +445,7 @@ void Sound::SoundCallback(float* result, size_t samples_per_channel,
       result[j] += buffer_[j];
     }
   }
-  for (size_t i = 0; i < samples; ++i) {
-    result[i] *= global_gain_;
-  }
+  limiter_.Process(result, samples_per_channel, channels, global_gain_);
 }
 
 void Sound::GetStreamDebugInfo(StreamDebugInfo* out, size_t max_count) const {

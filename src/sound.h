@@ -18,6 +18,17 @@
 
 namespace G {
 
+// Linked sample-peak limiter. Keep one instance across callback boundaries.
+class MasterLimiter {
+ public:
+  static constexpr float kCeiling = 0.5f;  // -6 dBFS
+  void Process(float* samples, size_t frames, size_t channels, float volume);
+
+ private:
+  float gain_ = 1.0f;
+  size_t hold_ = 0;
+};
+
 class Sound {
  public:
   explicit Sound(size_t channels, size_t buffer_samples, Allocator* allocator)
@@ -299,6 +310,7 @@ class Sound {
   FreeList<QoaSampler> qoa_alloc_;
   FreeList<PcmSampler> pcm_alloc_;
   Dictionary<DecodedEffect*> effect_cache_;
+  MasterLimiter limiter_;
   float global_gain_ = 1.0;
 };
 

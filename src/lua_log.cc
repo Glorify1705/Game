@@ -86,12 +86,24 @@ int LuaGetLevel(lua_State* state) {
                     luaL_checkstring(state, 1));
 }
 
-constexpr struct luaL_Reg kLogLib[] = {
-    {"set_level", LuaSetLevel},
-    {"get_level", LuaGetLevel},
-};
+#else
+constexpr lua_CFunction LuaSetLevel = nullptr;
+constexpr lua_CFunction LuaGetLevel = nullptr;
+#endif
 
-#endif  // GAME_WITH_ASSERTS
+const LuaApiFunction kLogLib[] = {
+    {"set_level",
+     "Sets a logging threshold (debug builds only).",
+     {{"channel", "channel name or *", "string"},
+      {"level", "threshold", "string"}},
+     {},
+     LuaSetLevel},
+    {"get_level",
+     "Returns the logging threshold (debug builds only).",
+     {{"channel", "channel name", "string"}},
+     {{"level", "threshold", "string"}},
+     LuaGetLevel},
+};
 
 }  // namespace
 
@@ -101,6 +113,10 @@ void AddLogLibrary([[maybe_unused]] Lua* lua) {
 #endif
 }
 
-LuaLibraryDef GetLogLibraryDef() { return {nullptr, 0, nullptr, 0}; }
+LuaLibraryDef GetLogLibraryDef() {
+  static const LuaLibraryDef::Library libs[] = {
+      {"log", kLogLib, std::size(kLogLib)}};
+  return {libs, std::size(libs), nullptr, 0};
+}
 
 }  // namespace G

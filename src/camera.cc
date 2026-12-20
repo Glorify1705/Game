@@ -57,6 +57,7 @@ void Camera::Update(float dt, FVec2 viewport) {
     shake_timer_ -= dt;
     if (shake_timer_ <= 0.0f) {
       shake_timer_ = 0.0f;
+      shake_intensity_ = 0.0f;
       shake_offset_ = FVec2(0.0f, 0.0f);
     } else {
       float progress = shake_timer_ / shake_duration_;

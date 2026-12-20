@@ -2,8 +2,6 @@
 
 #include <iterator>
 
-#include "libraries/rapidhash.h"
-
 namespace G {
 namespace {
 
@@ -50,30 +48,6 @@ constexpr luaL_Reg kByteBufferMethods[] = {
        return 1;
      }}};
 
-const struct LuaApiFunction kDataLib[] = {
-    {"hash",
-     "Computes a hash of a string or byte buffer",
-     {{"data", "a string or byte_buffer to hash", "string"}},
-     {{"hash", "the hash value", "number"}},
-     [](lua_State* state) {
-       std::string_view contents;
-       switch (lua_type(state, 1)) {
-         case LUA_TSTRING:
-           contents = GetLuaString(state, 1);
-           break;
-         case LUA_TUSERDATA: {
-           auto* buf = AsUserdata<ByteBuffer>(state, 1);
-           contents = std::string_view(
-               reinterpret_cast<const char*>(buf->contents), buf->size);
-         }; break;
-         default:
-           LUA_ERROR(state, "Argument 1 cannot be hashed");
-       }
-       lua_pushnumber(state, rapidhash_withSeed(contents.data(),
-                                                contents.size(), 0xC0D315D474));
-       return 1;
-     }}};
-
 }  // namespace
 
 uint8_t* PushBufferIntoLua(lua_State* state, size_t size) {
@@ -87,13 +61,9 @@ uint8_t* PushBufferIntoLua(lua_State* state, size_t size) {
 
 void AddByteBufferLibrary(Lua* lua) {
   LOAD_METATABLE(lua, "byte_buffer", kByteBufferMethods);
-  lua->AddLibrary("data", kDataLib);
 }
 
 LuaLibraryDef GetByteBufferLibraryDef() {
-  static const LuaLibraryDef::Library kLibs[] = {
-      {"data", kDataLib, std::size(kDataLib)},
-  };
   static const LuaUserdataOperator kOps[] = {
       {"len", nullptr, "integer"},
       {"concat", "any", "string"},
@@ -102,7 +72,7 @@ LuaLibraryDef GetByteBufferLibraryDef() {
       {"byte_buffer", "byte_buffer", "A binary data buffer", nullptr, 0,
        nullptr, 0, kOps, std::size(kOps)},
   };
-  return {kLibs, std::size(kLibs), kTypes, std::size(kTypes)};
+  return {nullptr, 0, kTypes, std::size(kTypes)};
 }
 
 }  // namespace G

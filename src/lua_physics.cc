@@ -115,7 +115,7 @@ const struct LuaApiFunction kPhysicsLib[] = {
       {"by", "bottom-right y", "number"},
       {"angle", "rotation in radians", "number"},
       {"callback", "collision callback function", "function"},
-      {"options",
+      {"options?",
        "optional table: density, friction, restitution, sensor, "
        "category, mask",
        "table"}},
@@ -141,7 +141,7 @@ const struct LuaApiFunction kPhysicsLib[] = {
       {"ty", "center y", "number"},
       {"radius", "the circle radius", "number"},
       {"callback", "collision callback function", "function"},
-      {"options",
+      {"options?",
        "optional table: density, friction, restitution, sensor, "
        "category, mask",
        "table"}},
@@ -194,7 +194,7 @@ const struct LuaApiFunction kPhysicsLib[] = {
      }},
     {"create_ground",
      "Creates a static ground body",
-     {{"walls", "if true, add edge walls around the screen (default true)",
+     {{"walls?", "if true, add edge walls around the screen (default true)",
        "boolean"}},
      {},
      [](lua_State* state) {
@@ -335,7 +335,7 @@ const struct LuaApiFunction kPhysicsLib[] = {
        return 0;
      }},
     {"apply_linear_impulse",
-     "Applies a linear impulse to a physics body",
+     "Applies a linear impulse in world coordinates",
      {{"handle", "the physics handle", "physics_handle"},
       {"x", "impulse x component", "number"},
       {"y", "impulse y component", "number"}},
@@ -349,7 +349,8 @@ const struct LuaApiFunction kPhysicsLib[] = {
        return 0;
      }},
     {"apply_force",
-     "Applies a continuous force to a physics body",
+     "Applies a continuous force in body-local coordinates. Use "
+     "apply_force_world for world coordinates.",
      {{"handle", "the physics handle", "physics_handle"},
       {"x", "force x component", "number"},
       {"y", "force y component", "number"}},
@@ -550,7 +551,7 @@ const struct LuaApiFunction kPhysicsLib[] = {
       {"y1", "ray start y", "number"},
       {"x2", "ray end x", "number"},
       {"y2", "ray end y", "number"},
-      {"mask", "collision mask filter (default 0xFFFF)", "number"}},
+      {"mask?", "collision mask filter (default 0xFFFF)", "number"}},
      {{"hit", "table with handle, x, y, nx, ny, fraction fields, or nil",
        "table|nil"}},
      [](lua_State* state) {
@@ -592,7 +593,7 @@ const struct LuaApiFunction kPhysicsLib[] = {
       {"y1", "ray start y", "number"},
       {"x2", "ray end x", "number"},
       {"y2", "ray end y", "number"},
-      {"mask", "collision mask filter (default 0xFFFF)", "number"}},
+      {"mask?", "collision mask filter (default 0xFFFF)", "number"}},
      {{"hits", "array of hit tables", "table"}},
      [](lua_State* state) {
        auto* physics = Registry<Physics>::Retrieve(state);

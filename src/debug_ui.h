@@ -215,7 +215,7 @@ class DebugUI {
   bool window_centered_ = false;
   bool mini_hud_visible_ = true;
   bool dropdown_repl_visible_ = false;
-  bool resize_viewport_ = false;
+  bool resize_viewport_ = true;
   bool suppress_viewport_resize_ = false;
   bool window_menu_requested_ = false;
   bool physics_debug_draw_ = false;

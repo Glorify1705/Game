@@ -76,19 +76,8 @@ void DebugUI::DrawTilemapPanel() {
     ImVec2 mouse = ImGui::GetIO().MousePos;
     IVec2 vp = engine_->batch_renderer.GetViewport();
     FVec2 viewport(static_cast<float>(vp.x), static_cast<float>(vp.y));
-    IVec2 ws = engine_->batch_renderer.GetWindowSize();
-    FVec2 win(static_cast<float>(ws.x), static_cast<float>(ws.y));
-
-    // Map mouse from window coordinates to viewport coordinates,
-    // accounting for aspect-correct letterboxing.
-    FVec2 mouse_vp(mouse.x, mouse.y);
-    if (win.x > 0 && viewport.x > 0 && (ws != vp)) {
-      float sx = win.x / viewport.x;
-      float sy = win.y / viewport.y;
-      float s = sx < sy ? sx : sy;
-      FVec2 offset = (win - viewport * s) * 0.5f;
-      mouse_vp = (mouse_vp - offset) / s;
-    }
+    const auto& mapping = engine_->batch_renderer.mapping();
+    const auto mouse_vp = mapping.ToGame(FVec(mouse.x, mouse.y));
 
     // Convert mouse viewport position to world coordinates.
     FVec2 world_pos = engine_->camera.ToWorld(mouse_vp, viewport);
@@ -168,20 +157,13 @@ void DebugUI::DrawTilemapPanel() {
   if (tilemap_grid_visible_) {
     IVec2 vp = engine_->batch_renderer.GetViewport();
     FVec2 viewport(static_cast<float>(vp.x), static_cast<float>(vp.y));
-    IVec2 ws = engine_->batch_renderer.GetWindowSize();
-    FVec2 win(static_cast<float>(ws.x), static_cast<float>(ws.y));
+    const auto& mapping = engine_->batch_renderer.mapping();
+    auto to_window = [&](FVec2 p) {
+      const auto win = mapping.ToWindow(p);
+      return ImVec2(win.x, win.y);
+    };
     float tw = static_cast<float>(tilemap->tile_width());
     float th = static_cast<float>(tilemap->tile_height());
-
-    // Viewport-to-window letterbox transform.
-    float lb_scale = 1.0f;
-    FVec2 lb_offset(0, 0);
-    if (win.x > 0 && viewport.x > 0 && (ws != vp)) {
-      float sx = win.x / viewport.x;
-      float sy = win.y / viewport.y;
-      lb_scale = sx < sy ? sx : sy;
-      lb_offset = (win - viewport * lb_scale) * 0.5f;
-    }
 
     // Find visible tile range from camera.
     FVec2 cam_pos = engine_->camera.GetPosition();
@@ -216,10 +198,7 @@ void DebugUI::DrawTilemapPanel() {
       FVec2 world_bot(col * tw, view_bottom);
       FVec2 st = engine_->camera.ToScreen(world_top, viewport);
       FVec2 sb = engine_->camera.ToScreen(world_bot, viewport);
-      dl->AddLine(
-          ImVec2(st.x * lb_scale + lb_offset.x, st.y * lb_scale + lb_offset.y),
-          ImVec2(sb.x * lb_scale + lb_offset.x, sb.y * lb_scale + lb_offset.y),
-          grid_color);
+      dl->AddLine(to_window(st), to_window(sb), grid_color);
     }
 
     // Horizontal lines.
@@ -228,10 +207,7 @@ void DebugUI::DrawTilemapPanel() {
       FVec2 world_right(view_right, row * th);
       FVec2 sl = engine_->camera.ToScreen(world_left, viewport);
       FVec2 sr = engine_->camera.ToScreen(world_right, viewport);
-      dl->AddLine(
-          ImVec2(sl.x * lb_scale + lb_offset.x, sl.y * lb_scale + lb_offset.y),
-          ImVec2(sr.x * lb_scale + lb_offset.x, sr.y * lb_scale + lb_offset.y),
-          grid_color);
+      dl->AddLine(to_window(sl), to_window(sr), grid_color);
     }
   }
 

@@ -42,9 +42,11 @@ ErrorOr<void> Save::Prepare(const char* sql, sqlite3_stmt** out) {
 ErrorOr<void> Save::Open(const char* save_dir) {
   if (db_ != nullptr) Close();
 
-  TRY(MakeDirs(save_dir));
-
-  PathBuffer path(save_dir, "/save.sqlite3");
+  PathBuffer path(":memory:");
+  if (save_dir) {
+    TRY(MakeDirs(save_dir));
+    path.Set(save_dir, "/save.sqlite3");
+  }
 
   int rc = sqlite3_open(path.str(), &db_);
   if (rc != SQLITE_OK) {

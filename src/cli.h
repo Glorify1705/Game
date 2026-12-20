@@ -7,12 +7,20 @@
 
 namespace G {
 
+// Check a project without executing its scripts or initializing SDL.
+int CmdCheck(Slice<const char*> args, Allocator* allocator);
+
+// Browse and search Lua bindings without initializing SDL or Lua.
+int CmdApi(Slice<const char*> args, Allocator* allocator);
+
 // Scaffold a new game project: game init [dir]
 int CmdInit(Slice<const char*> args, Allocator* allocator);
 
-// Run a game project in development mode: game run [dir] [--no-hotreload]
-// [--clean]
+// Run a game interactively or with automated playback and frame capture.
 int CmdRun(Slice<const char*> args, Allocator* allocator);
+
+// Run isolated, seeded playtests and aggregate their reports.
+int CmdSimulate(Slice<const char*> args, Allocator* allocator);
 
 // Run a packaged game from assets.sqlite3 adjacent to the binary.
 int CmdRunPackaged(Slice<const char*> args, Allocator* allocator);

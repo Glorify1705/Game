@@ -16,6 +16,7 @@
 #include "shaders.h"
 #include "transformations.h"
 #include "vec.h"
+#include "viewport.h"
 
 namespace G {
 
@@ -124,9 +125,9 @@ class BatchRenderer {
     AddCommand(kClearColor, ClearColor{r, g, b, a});
   }
 
-  void SetSDFOutline(float r, float g, float b, float a, float thickness) {
-    rec_sdf_outline_ = {r, g, b, a, thickness};
-    AddCommand(kSetSDFOutline, SDFOutline{r, g, b, a, thickness});
+  void SetSDFStyle(Color outline, float thickness, float weight, float bevel) {
+    rec_sdf_style_ = {outline.ToFloat(), thickness, weight, bevel};
+    AddCommand(kSetSDFStyle, rec_sdf_style_);
   }
 
   // Clips all subsequent draws to an axis-aligned screen rectangle.
@@ -172,20 +173,22 @@ class BatchRenderer {
 
   void PushQuad(FVec2 p0, FVec2 p1, FVec2 q0, FVec2 q1, FVec2 origin,
                 float angle) {
-    AddCommand(kRenderQuad, RenderQuad{p0, p1, q0, q1, origin, angle});
+    PushQuad(p0, p1, q0, q1, origin, angle, rec_color_);
+  }
+  void PushQuad(FVec2 p0, FVec2 p1, FVec2 q0, FVec2 q1, FVec2 origin,
+                float angle, Color bottom) {
+    AddCommand(kRenderQuad, RenderQuad{p0, p1, q0, q1, origin, angle, bottom});
   }
   void PushTriangle(FVec2 p0, FVec2 p1, FVec2 p2, FVec2 q0, FVec2 q1,
                     FVec2 q2) {
-    AddCommand(kRenderTrig, RenderTriangle{p0, p1, p2, q0, q1, q2});
+    PushTriangle(p0, p1, p2, q0, q1, q2, rec_color_);
   }
-  void BeginLine() { AddCommand(kStartLine, StartLine{}); }
-
-  void FinishLine() { AddCommand(kEndLine, EndLine{}); }
-
-  void PushLinePoints(Slice<FVec2> ps) {
-    AddCommand(kAddLinePoint, /*count=*/ps.size(), ps.data(),
-               ps.size() * sizeof(FVec2));
+  void PushTriangle(FVec2 p0, FVec2 p1, FVec2 p2, FVec2 q0, FVec2 q1, FVec2 q2,
+                    Color first) {
+    AddCommand(kRenderTrig, RenderTriangle{p0, p1, p2, q0, q1, q2, first});
   }
+  // Each path has independent endpoints. Long paths may span batches.
+  void PushLinePoints(Slice<FVec2> ps);
 
   // Pushes a single instanced draw command for particles. The instance_data
   // pointer must remain valid until RenderBatch completes (use frame
@@ -213,8 +216,15 @@ class BatchRenderer {
   void Clear() {
     commands_.Clear();
     pos_ = 0;
+    vertex_count_ = index_count_ = 0;
     needs_clear_ = true;
+    // Match the initial state in RenderBatch. Effects save and restore
+    // the recorded values even before the first explicit state change.
+    rec_canvas_ = {render_target_, viewport_.x, viewport_.y};
+    rec_blend_ = BLEND_ALPHA;
+    current_shader_ = 0;
     flush_overflow_ = 0;
+    frame_stats_ = {};
   }
 
   void Finish() { AddCommand(kDone, DoneCommand{}); }
@@ -227,10 +237,8 @@ class BatchRenderer {
 
   IVec2 GetViewport() const { return viewport_; }
 
-  // Sets the actual window size for the post-pass. When different from the
-  // viewport, the game is letterboxed to preserve aspect ratio.
-  void SetWindowSize(IVec2 size) { window_size_ = size; }
-  IVec2 GetWindowSize() const { return window_size_; }
+  void SetMapping(const ViewportMapping& mapping) { mapping_ = mapping; }
+  const ViewportMapping& mapping() const { return mapping_; }
 
   GLuint GetRenderTarget() const { return render_target_; }
 
@@ -257,6 +265,13 @@ class BatchRenderer {
   IVec2 viewport() const { return viewport_; }
 
   // Returns the current blend mode.
+  bool IsActiveCanvas(const Canvas& canvas) const {
+    return rec_canvas_.fbo == canvas.fbo;
+  }
+  IVec2 TargetSize() const {
+    return IVec2(rec_canvas_.width, rec_canvas_.height);
+  }
+
   BlendMode GetCurrentBlendMode() const { return rec_blend_; }
 
   // Returns the current shader handle.
@@ -284,7 +299,7 @@ class BatchRenderer {
     kSetCanvas,
     kSetBlendMode,
     kClearColor,
-    kSetSDFOutline,
+    kSetSDFStyle,
     kSetScissor,
     kClearScissor,
     kBeginStencilWrite,
@@ -300,10 +315,12 @@ class BatchRenderer {
   struct RenderQuad {
     FVec2 p0, p1, q0, q1, origin;
     float angle;
+    Color bottom;
   };
 
   struct RenderTriangle {
     FVec2 p0, p1, p2, q0, q1, q2;
+    Color first;
   };
 
   struct SetTexture {
@@ -347,10 +364,9 @@ class BatchRenderer {
     float r, g, b, a;
   };
 
-  // Outline parameters for SDF text rendering. Color is premultiplied alpha.
-  struct SDFOutline {
-    float r, g, b, a;
-    float thickness;
+  struct SDFStyle {
+    FVec4 outline;
+    float thickness, weight, bevel;
   };
 
   // Axis-aligned scissor rectangle in screen pixels.
@@ -384,7 +400,7 @@ class BatchRenderer {
     BlendMode blend;
   };
 
-  inline static constexpr uint32_t kMaxCount = 1 << 20;
+  inline static constexpr uint32_t kMaxCount = (1 << 20) - 1;
 
   struct QueueEntry {
     uint32_t type : 12;
@@ -405,7 +421,7 @@ class BatchRenderer {
     SetCanvas set_canvas;
     SetBlendMode set_blend_mode;
     ClearColor clear_color;
-    SDFOutline sdf_outline;
+    SDFStyle sdf_style;
     SetScissorRect set_scissor;
     ClearScissorRect clear_scissor;
     BeginStencilWriteCmd begin_stencil_write;
@@ -489,13 +505,14 @@ class BatchRenderer {
   GLuint render_color_rb_ = 0;
   GLint antialiasing_samples_;
   IVec2 viewport_;
-  IVec2 window_size_;
+  ViewportMapping mapping_;
   GLenum default_min_filter_ = GL_LINEAR_MIPMAP_LINEAR;
   GLenum default_mag_filter_ = GL_LINEAR;
 
   // Scratch arena for vertex/index arrays during RenderBatch. Allocated once,
   // reset before each batch submission.
   ArenaAllocator render_scratch_;
+  size_t vertex_count_ = 0, index_count_ = 0;
 
   // Whether the framebuffer needs clearing before the next batch submission.
   bool needs_clear_ = true;
@@ -511,7 +528,7 @@ class BatchRenderer {
   BlendMode rec_blend_ = BLEND_ALPHA;
   float rec_line_width_ = 2.5f;
   SetCanvas rec_canvas_ = {};
-  SDFOutline rec_sdf_outline_ = {};
+  SDFStyle rec_sdf_style_ = {};
   bool rec_scissor_enabled_ = false;
   SetScissorRect rec_scissor_ = {};
   bool rec_stencil_write_active_ = false;
@@ -575,6 +592,11 @@ class Renderer {
 
   const SegmentedList<DbAssets::Spritesheet>& GetSpritesheets() const {
     return loaded_spritesheets_;
+  }
+
+  // Keep canvas draws in sync with the texture cache used by solid shapes.
+  void SetCanvasTexture(const Canvas& canvas) {
+    SetTextureDedup(canvas.texture_unit);
   }
 
   // Sets the active texture to the spritesheet with the given name.
@@ -650,7 +672,17 @@ class Renderer {
                          const ColoredSegment* segments, size_t num_segments,
                          FVec2 position, float max_width, TextAlign align);
 
-  // Sets the outline color and thickness for subsequent SDF text draws.
+  // Adds space between glyphs, in logical pixels.
+  void SetTextSpacing(float pixels) { text_spacing_ = pixels; }
+
+  void SetTextWeight(float pixels) { text_weight_ = pixels; }
+  void SetTextBevel(float strength) { text_bevel_ = strength; }
+  void SetTextGradient(Color bottom) { text_gradient_ = bottom; }
+  void SetTextShadow(Color color, FVec2 offset) {
+    shadow_color_ = color;
+    shadow_offset_ = offset;
+  }
+
   void SetTextOutline(Color color, float thickness);
 
   // Removes the text outline effect.
@@ -661,6 +693,8 @@ class Renderer {
   void DrawTriangleOutline(FVec2 p1, FVec2 p2, FVec2 p3);
   // Draws a filled ellipse with separate x and y radii.
   void DrawEllipse(FVec2 center, float rx, float ry);
+  void DrawGradientRect(FVec2 start, FVec2 end, Color bottom);
+  void DrawRadialGradient(FVec2 center, float rx, float ry, Color rim);
   // Draws an outlined ellipse using line segments.
   void DrawEllipseOutline(FVec2 center, float rx, float ry);
   // Draws a filled rounded rectangle with corner radius.
@@ -743,13 +777,29 @@ class Renderer {
                      std::string_view str, float max_width,
                      FixedArray<WrappedLine>* out);
 
-  // Measures the pixel width of a text span using the given font metrics.
-  float MeasureSpan(const FontInfo& info, float pixel_scale,
-                    std::string_view str);
+  struct TextPen {
+    float x = 0;
+    int previous = 0;
+  };
 
+  // Walk a line or part of a line, preserving kerning across spans.
+  template <typename Visit>
+  void LayoutSpan(const FontInfo& font, float scale, std::string_view text,
+                  TextPen& pen, Visit visit);
+
+  void DrawLayout(const FontInfo& font, float scale, std::string_view text,
+                  FVec2 position, float max_width, TextAlign align,
+                  const ColoredSegment* segments, size_t count);
+
+  float text_spacing_ = 0;
   Color color_;
   float line_width_;
-  Color outline_color_;
+  float text_weight_ = 0;
+  float text_bevel_ = 0;
+  Color text_gradient_ = Color::Zero();
+  Color shadow_color_ = Color::Zero();
+  FVec2 shadow_offset_ = {};
+  Color outline_color_ = Color::Zero();
   float outline_thickness_ = 0.0f;
   // Tier 2 dedup: last texture unit emitted to the batch renderer.
   // Prevents redundant kSetTexture commands at the source.

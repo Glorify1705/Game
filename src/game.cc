@@ -4,20 +4,24 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdlib>
 #include <string_view>
 
 #include "allocators.h"
 #include "assets.h"
 #include "blob_store.h"
 #include "cli.h"
+#include "cli_metadata.h"
 #include "clock.h"
 #include "config.h"
 #include "debug_ui.h"
 #include "engine.h"
 #include "executor.h"
+#include "game_parameters.h"
 #include "libraries/sqlite3.h"
 #include "libraries/stb_image_write.h"
 #include "logging.h"
+#include "lua_test.h"
 #include "memory_budgets.h"
 #include "packer.h"
 #include "platform.h"
@@ -64,6 +68,16 @@ void SDLCALL StaticAudioCallback(void* userdata, SDL_AudioStream* stream,
                              kAudioChannels * sizeof(float));
 }
 
+bool WriteScreenshot(BatchRenderer* renderer, Allocator* allocator,
+                     const char* path) {
+  const auto size = renderer->GetViewport();
+  ArenaAllocator scratch(
+      allocator, static_cast<size_t>(size.x) * size.y * 4 + Megabytes(2));
+  auto image = renderer->TakeScreenshot(&scratch);
+  return stbi_write_png(path, image.width, image.height, 4, image.buffer,
+                        image.width * 4) != 0;
+}
+
 void TakeScreenshotToClipboard(BatchRenderer* batch_renderer,
                                Allocator* allocator) {
   const char* write_dir = PHYSFS_getWriteDir();
@@ -78,11 +92,7 @@ void TakeScreenshotToClipboard(BatchRenderer* batch_renderer,
   }
   CmdBuffer path(dir.str(), "/screenshot_",
                  static_cast<uint64_t>(SDL_GetTicks()), ".png");
-  ArenaAllocator scratch(allocator, Megabytes(32));
-  auto screenshot = batch_renderer->TakeScreenshot(&scratch);
-  int ok = stbi_write_png(path.str(), screenshot.width, screenshot.height,
-                          /*comp=*/4, screenshot.buffer, screenshot.width * 4);
-  if (!ok) {
+  if (!WriteScreenshot(batch_renderer, allocator, path.str())) {
     LOG("Failed to write screenshot to ", path.str());
     return;
   }
@@ -101,6 +111,8 @@ struct Game {
   DebugUI* debug_ui;
 
   Stats stats = {};
+  double total_draw_ms = 0, total_render_ms = 0;
+  double total_draw_calls = 0, total_vertices = 0, total_commands = 0;
   Time last_frame = {};
   DebugUI::FrameBreakdown last_breakdown_ = {};
   double t = 0;
@@ -109,6 +121,12 @@ struct Game {
   bool screenshot_requested = false;
   bool first_update_done = false;
   bool running = true;
+  uint32_t frames = 0;
+  size_t captured = 0;
+  int failure = 0;
+
+  // Check requested work and report results before engine shutdown.
+  int Finish();
 
   Game(Engine* engine_, const GameConfig* config_, const GameOptions* opts_,
        SdlContext* sdl_, HotReloadManager* hot_reload_, Allocator* allocator_,
@@ -170,7 +188,10 @@ void Game::BeginRun() {
 
 Game::FrameResult Game::RunFrame() {
   constexpr double kStep = TimeStepInSeconds();
-  if (!running || engine->lua.Stopped()) return FrameResult::kExit;
+  if (failure || !running || engine->lua.Stopped()) return FrameResult::kExit;
+  if (opts->Automated() && engine->lua.HasError()) return FrameResult::kExit;
+  if (!opts->test_mode && opts->frames && frames == opts->frames)
+    return FrameResult::kExit;
   if (engine->lua.HasError() && engine->keyboard.IsDown(SDL_SCANCODE_Q)) {
     engine->lua.Stop();
     return FrameResult::kExit;
@@ -180,7 +201,11 @@ Game::FrameResult Game::RunFrame() {
     const Time now = Now();
     const double frame_time = ToSeconds(now - last_frame);
     last_frame = now;
-    accum += frame_time;
+    if (opts->Automated() && opts->no_vsync) {
+      accum = kStep;
+    } else {
+      accum += frame_time;
+    }
     if (accum < kStep) {
       return FrameResult::kIdle;
     }
@@ -190,27 +215,26 @@ Game::FrameResult Game::RunFrame() {
       ZONE("StartFrame");
       engine->StartFrame();
       SDL_StartTextInput(sdl->window);
-      // Update window size for rendering and mouse coordinate mapping.
-      int win_w = 0, win_h = 0;
-      SDL_GetWindowSize(sdl->window, &win_w, &win_h);
-      engine->batch_renderer.SetWindowSize(IVec2(win_w, win_h));
-      IVec2 vp = engine->batch_renderer.GetViewport();
-      engine->mouse.SetWindowAndViewport(
-          FVec(static_cast<float>(win_w), static_cast<float>(win_h)),
-          FVec(static_cast<float>(vp.x), static_cast<float>(vp.y)));
-      engine->touch.SetWindowAndViewport(
-          FVec(static_cast<float>(win_w), static_cast<float>(win_h)),
-          FVec(static_cast<float>(vp.x), static_cast<float>(vp.y)));
     }
     {
       ZONE("PollEvents");
       PollEvents();
+      engine->RefreshWindowSize();
     }
     if (opts->test_mode) {
       engine->lua.ResumeTestCoroutine();
+      if (engine->lua.Stopped()) return FrameResult::kExit;
+    }
+    // Allow a final test resume to assert the results of tick N, without
+    // updating or drawing tick N+1.
+    if (opts->frames && frames == opts->frames) {
+      failure = 3;
+      fprintf(stderr, "Test exceeded %u frames.\n", frames);
+      return FrameResult::kExit;
     }
     // After event polling and test injection so action edges agree with
     // raw device queries made in the same frame.
+    if (auto* report = engine->lua.Report()) report->frame = frames + 1;
     engine->actions.Update();
     // Pause simulation while the window lacks keyboard focus. Rendering and
     // event polling continue so the window redraws and focus events are
@@ -219,7 +243,7 @@ Game::FrameResult Game::RunFrame() {
     // start unfocused (launched from a terminal) and `draw` commonly
     // depends on state that `update` must set at least once.
     const bool paused =
-        !opts->test_mode && first_update_done &&
+        !opts->Automated() && first_update_done &&
         (SDL_GetWindowFlags(sdl->window) & SDL_WINDOW_INPUT_FOCUS) == 0;
     if (paused) accum = 0;
     // Poll network events and dispatch to Lua callbacks before game update.
@@ -234,6 +258,7 @@ Game::FrameResult Game::RunFrame() {
     }
     last_breakdown_.update_ms = ElapsedMs(update_start);
     first_update_done = true;
+    if (opts->Automated()) ++frames;
     engine->batch_renderer.SetFrameTime(static_cast<float>(t));
     {
       Render();
@@ -242,6 +267,12 @@ Game::FrameResult Game::RunFrame() {
     PROFILE_COUNTER("Frame Time (ms)", frame_ms);
     PROFILE_COUNTER("Lua Memory (KB)", engine->lua.MemoryUsage() / 1024.0);
     stats.AddSample(frame_ms);
+    const auto& frame = engine->batch_renderer.GetFrameStats();
+    total_draw_ms += last_breakdown_.draw_ms;
+    total_render_ms += last_breakdown_.render_ms;
+    total_draw_calls += frame.draw_calls;
+    total_vertices += frame.vertices;
+    total_commands += frame.commands;
     debug_ui->AddFrameTimeSample(static_cast<float>(frame_ms));
     debug_ui->AddLuaMemorySample(static_cast<float>(engine->lua.MemoryUsage()) /
                                  1024.0f);
@@ -250,6 +281,60 @@ Game::FrameResult Game::RunFrame() {
   // Persist dirty save data to IndexedDB (no-op off web).
   MaybeSyncIdb();
   return FrameResult::kContinue;
+}
+
+int Game::Finish() {
+  const double n = stats.samples();
+  if (n > 0) {
+    LOG("Renderer averages per frame: draw ms = ", total_draw_ms / n,
+        " render ms = ", total_render_ms / n, " draws = ", total_draw_calls / n,
+        " vertices = ", total_vertices / n, " commands = ", total_commands / n);
+  }
+  const bool used = !opts->parameters || opts->parameters->CheckUsage();
+  if (!opts->Automated()) return used ? 0 : 1;
+  CmdBuffer error(kTruncating);
+  if (engine->lua.Error(&error)) {
+    fprintf(stderr, "%s\n", error.str());
+    failure = 1;
+  }
+  int code =
+      failure ? failure : (opts->test_mode ? engine->lua.TestExitCode() : 0);
+  if (!code && (captured != opts->captures.size() ||
+                (!opts->test_mode && frames < opts->frames))) {
+    fprintf(stderr,
+            "Game stopped before all requested frames were produced.\n");
+    code = 1;
+  }
+  if (!used && !code) code = 1;
+  if (opts->output) {
+    CmdBuffer path(opts->output, "/results.json");
+    auto* doc = engine->lua.Report()->doc;
+    auto* root = yyjson_mut_doc_get_root(doc);
+    yyjson_mut_obj_add_str(doc, root, "status",
+                           code == 0   ? "passed"
+                           : code == 2 ? "missing_test"
+                           : code == 3 ? "timeout"
+                                       : "failed");
+    yyjson_mut_obj_add_int(doc, root, "exit_code", code);
+    yyjson_mut_obj_add_uint(doc, root, "frames", frames);
+    yyjson_mut_obj_add_uint(doc, root, "captures", captured);
+    if (opts->seeded)
+      yyjson_mut_obj_add_uint(doc, root, "seed", opts->seed);
+    else
+      yyjson_mut_obj_add_null(doc, root, "seed");
+    if (opts->parameters) opts->parameters->Write(doc, root);
+    if (opts->scenario)
+      yyjson_mut_obj_add_str(doc, root, "scenario", opts->scenario);
+    char* json =
+        yyjson_mut_write(doc, YYJSON_WRITE_ALLOW_INVALID_UNICODE, nullptr);
+    bool written = json && !WriteFile(path.str(), json).is_error();
+    std::free(json);
+    if (!written) {
+      fprintf(stderr, "Could not write '%s'.\n", path.str());
+      return 1;
+    }
+  }
+  return code;
 }
 
 void Game::Run() {
@@ -289,6 +374,8 @@ void Game::PollEvents() {
       running = false;
       return;
     }
+    // Keep the window responsive, but ignore live inputs during replays.
+    if (opts->Automated()) continue;
     // Toggle drop-down REPL with backtick BEFORE forwarding to ImGui
     // so the ` character never appears in any input field.
     if (event.type == SDL_EVENT_KEY_DOWN &&
@@ -390,8 +477,8 @@ void Game::UpdateTick(double scaled_dt) {
 
 void Game::RunUpdates() {
   constexpr double kStep = TimeStepInSeconds();
-  if (opts->test_mode) {
-    // In test mode, run exactly one update per frame for determinism.
+  if (opts->Automated()) {
+    // In automated mode, run exactly one update per frame for determinism.
     const double scaled_dt = kStep * engine->lua.TimeScale();
     UpdateTick(scaled_dt);
     t += scaled_dt;
@@ -471,7 +558,17 @@ void Game::Render() {
     }
     last_breakdown_.render_ms = ElapsedMs(render_start);
   }
-  RenderDebugUI();
+  if (captured < opts->captures.size() && opts->captures[captured] == frames) {
+    CmdBuffer path(opts->output);
+    path.AppendF("/frame-%04u.png", frames);
+    if (!WriteScreenshot(&engine->batch_renderer, allocator, path.str())) {
+      fprintf(stderr, "Could not write '%s'.\n", path.str());
+      failure = 1;
+    } else {
+      ++captured;
+    }
+  }
+  if (!opts->headless) RenderDebugUI();
   {
     ZONE("SwapWindow");
     SDL_GL_SwapWindow(sdl->window);
@@ -557,6 +654,7 @@ void InstallPhysfsAllocator() {
 // unwinds RunGame's stack without running destructors, so nothing the loop
 // touches may live on it.
 struct GameContext {
+  TestReport report;
   GameOptions opts;
   // Owned copies of the path strings GameOptions points at (the caller's
   // buffers die with its stack frame).
@@ -578,6 +676,32 @@ GameContext* SetupGame(const GameOptions& opts, sqlite3* db,
                        ArenaAllocator* allocator) {
   TIMER("Setup");
   InitializeLogging();
+  if (opts.Automated()) {
+    // Never wait for a modal crash dialog during automation.
+    SetCrashHandler([](const char* message) {
+      fprintf(stderr, "%s\n", message);
+      std::_Exit(4);
+    });
+  }
+#ifdef GAME_MESA_ICD
+  if (!std::getenv("__EGL_VENDOR_LIBRARY_DIRS") &&
+      !std::getenv("__EGL_VENDOR_LIBRARY_FILENAMES") &&
+      FileExists(GAME_MESA_ICD)) {
+    if (opts.headless) {
+      setenv("__EGL_VENDOR_LIBRARY_FILENAMES", GAME_MESA_ICD, 0);
+    } else if (DirectoryExists("/run/opengl-driver/share/glvnd/egl_vendor.d")) {
+      // NixOS host Mesa can require a newer glibc than the dev shell.
+      // Keep host vendors available and add the shell's compatible Mesa.
+      setenv("__EGL_VENDOR_LIBRARY_DIRS",
+             "/run/opengl-driver/share/glvnd/egl_vendor.d:" GAME_MESA_DIR, 0);
+    }
+  }
+#endif
+  if (opts.headless) {
+    SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER, "offscreen",
+                            SDL_HINT_OVERRIDE);
+    SDL_SetHintWithPriority(SDL_HINT_AUDIO_DRIVER, "dummy", SDL_HINT_OVERRIDE);
+  }
 
   auto* ctx = allocator->New<GameContext>();
   ctx->opts = opts;
@@ -595,7 +719,7 @@ GameContext* SetupGame(const GameOptions& opts, sqlite3* db,
 
   // Start capturing log messages into the debug UI ring buffer before any
   // LOG calls so that no startup messages are lost.
-  ctx->debug_ui.StartLogCapture(allocator);
+  if (!opts.headless) ctx->debug_ui.StartLogCapture(allocator);
 
   for (size_t i = 0; i < opts.all_args.size(); ++i) {
     LOG("args[", i, "]: ", opts.all_args[i]);
@@ -628,6 +752,11 @@ GameContext* SetupGame(const GameOptions& opts, sqlite3* db,
   {
     TIMER("Loading config");
     LoadConfigFromDatabase(db, &ctx->config, allocator);
+    if (opts.no_vsync) ctx->config.vsync_mode = 0;
+    if (opts.headless) {
+      ctx->config.fullscreen = false;
+      ctx->config.enable_joystick = false;
+    }
   }
   LOG("Using engine version ", GAME_VERSION_STR);
   LOG("Game requested engine version ", ctx->config.version.major, ".",
@@ -642,7 +771,15 @@ GameContext* SetupGame(const GameOptions& opts, sqlite3* db,
   ctx->audio_ctx = allocator->New<AudioCallbackContext>();
   {
     TIMER("SDL3 initialization");
-    ctx->sdl = InitializeSdl(ctx->config, StaticAudioCallback, ctx->audio_ctx);
+    if (!InitializeSdl(ctx->config, StaticAudioCallback, ctx->audio_ctx,
+                       &ctx->sdl)) {
+      fprintf(stderr, "Could not initialize SDL: %s\n", SDL_GetError());
+      if (!opts.headless) ctx->debug_ui.Shutdown();
+      ShutdownSdl(&ctx->sdl);
+      PHYSFS_deinit();
+      sqlite3_close(db);
+      return nullptr;
+    }
   }
   PrintSystemInformation();
 
@@ -654,16 +791,29 @@ GameContext* SetupGame(const GameOptions& opts, sqlite3* db,
         /*audio_channels=*/2,
         /*audio_buffer_samples=*/8192, ctx->sdl.window, allocator);
     ctx->audio_ctx->sound = &ctx->engine->sound;
-    if (ctx->opts.test_mode) {
+    ctx->engine->lua.SetParameters(opts.parameters);
+    if (opts.output) {
+      auto* doc = yyjson_mut_doc_new(nullptr);
+      CHECK(doc, "Cannot allocate run report");
+      yyjson_mut_doc_set_root(doc, yyjson_mut_obj(doc));
+      ctx->report.doc = doc;
+      ctx->engine->lua.SetTestReport(&ctx->report);
+    }
+    if (opts.test_mode) ctx->engine->lua.EnableTestMode();
+    if (opts.seeded) {
+      std::srand(opts.seed);
+      ctx->engine->lua.SetRandomSeed(opts.seed);
+    }
+    if (opts.Automated()) {
       ctx->engine->keyboard.SetTestMode(true);
       ctx->engine->mouse.SetTestMode(true);
       ctx->engine->controllers.SetTestMode(true);
       ctx->engine->touch.SetTestMode(true);
     }
-    ctx->engine->Initialize();
+    ctx->engine->Initialize(opts.Automated());
     ctx->engine->lua.Init();
     if (ctx->opts.test_mode) {
-      ctx->engine->lua.StartTestCoroutine();
+      ctx->engine->lua.StartTestCoroutine(opts.scenario);
     }
   }
 
@@ -671,7 +821,7 @@ GameContext* SetupGame(const GameOptions& opts, sqlite3* db,
   // Packaged games never watch files, and the manager reserves a 128 MB
   // repacking arena that packaged builds should not pay for.
   ctx->engine->pool.Start();
-  if (ctx->opts.source_directory != nullptr) {
+  if (ctx->opts.hotreload && ctx->opts.source_directory != nullptr) {
     ctx->hot_reload = allocator->New<HotReloadManager>(
         ctx->opts.source_directory, db, ctx->blob_store, &ctx->engine->pool,
         allocator);
@@ -679,7 +829,7 @@ GameContext* SetupGame(const GameOptions& opts, sqlite3* db,
   }
 
   // Main loop.
-  ctx->debug_ui.Init(ctx->sdl.window, ctx->sdl.gl_context);
+  if (!opts.headless) ctx->debug_ui.Init(ctx->sdl.window, ctx->sdl.gl_context);
   ctx->debug_ui.SetEngine(ctx->engine);
   ctx->debug_ui.SetEngineArena(allocator);
   ctx->debug_ui.SetBlobStore(ctx->blob_store);
@@ -693,15 +843,16 @@ GameContext* SetupGame(const GameOptions& opts, sqlite3* db,
 // Shuts every subsystem down and returns the process exit code. Never runs
 // on web: the browser tab closing is the teardown.
 int TeardownGame(GameContext* ctx, ArenaAllocator* allocator) {
-  ctx->debug_ui.Shutdown();
+  if (!ctx->opts.headless) ctx->debug_ui.Shutdown();
   // Tear down in reverse order: hot-reload watcher, thread pool, audio
   // stream (before Engine, which owns the Sound mutex), then Engine.
-  int exit_code = ctx->opts.test_mode ? ctx->engine->lua.TestExitCode() : 0;
+  int exit_code = ctx->loop->Finish();
   if (ctx->hot_reload != nullptr) ctx->hot_reload->Stop();
   ctx->engine->pool.Shutdown();
   SDL_DestroyAudioStream(ctx->sdl.audio_stream);
   ctx->sdl.audio_stream = nullptr;
   allocator->Destroy(ctx->engine);
+  if (ctx->report.doc) yyjson_mut_doc_free(ctx->report.doc);
   PHYSFS_CHECK(PHYSFS_deinit(), "Could not close PhysFS");
   ShutdownSdl(&ctx->sdl);
   LOG("Statistics (in ms): ", ctx->loop->stats);
@@ -734,6 +885,7 @@ int RunGame(const GameOptions& opts, sqlite3* db) {
   }();
 
   GameContext* ctx = SetupGame(opts, db, allocator);
+  if (!ctx) return opts.Automated() ? 4 : 1;
   ctx->loop->BeginRun();
 #ifdef GAME_WEB
   // Never returns: the browser paces frames via requestAnimationFrame and
@@ -769,16 +921,24 @@ int Main(int argc, const char* argv[]) {
 #else
   if (argc >= 2) {
     std::string_view cmd = argv[1];
-    // Validate the command before doing anything else.
-    if (cmd != "init" && cmd != "run" && cmd != "clean" && cmd != "package" &&
-        cmd != "stubs" && cmd != "convert" && cmd != "atlas" &&
-        cmd != "completions" && cmd != "version" && cmd != "help" &&
-        cmd != "--help" && cmd != "--version") {
-      fprintf(stderr, "Error: unknown command '%s'.\n\n", argv[1]);
-      return CmdHelp(argv[0], /*subcommand=*/nullptr);
+    if (cmd == "--help" || cmd == "-h") cmd = "help";
+    if (cmd == "--version") cmd = "version";
+    if (!FindCommand(cmd)) return CmdHelp(argv[0], argv[1]);
+    if ((cmd == "version" || cmd == "completions" || cmd == "help") &&
+        argc == 3 &&
+        (std::string_view(argv[2]) == "--help" ||
+         std::string_view(argv[2]) == "-h"))
+      return CmdHelp(argv[0], cmd.data());
+    if ((cmd == "version" && argc > 2) ||
+        ((cmd == "help" || cmd == "completions") && argc > 3)) {
+      fprintf(stderr, "Error: too many arguments.\n");
+      return 1;
     }
     Slice<const char*> sub(argv + 1, (size_t)(argc - 1));
+    if (cmd == "check") return CmdCheck(sub, &cli_arena);
+    if (cmd == "api") return CmdApi(sub, &cli_arena);
     if (cmd == "init") return CmdInit(sub, &cli_arena);
+    if (cmd == "simulate") return CmdSimulate(sub, &cli_arena);
     if (cmd == "run") return CmdRun(sub, &cli_arena);
     if (cmd == "clean") return CmdClean(sub, &cli_arena);
     if (cmd == "package") return CmdPackage(sub, &cli_arena);
@@ -788,8 +948,6 @@ int Main(int argc, const char* argv[]) {
     if (cmd == "completions") return CmdCompletions(sub, &cli_arena);
     if (cmd == "version") return CmdVersion(argv[0]);
     if (cmd == "help") return CmdHelp(argv[0], argc > 2 ? argv[2] : nullptr);
-    if (cmd == "--help") return CmdHelp(argv[0], /*subcommand=*/nullptr);
-    if (cmd == "--version") return CmdVersion(argv[0]);
   }
   // No subcommand: packaged game mode or help.
   if (PackagedGameExists(argv[0])) {

@@ -8,6 +8,7 @@
 #include "lua_camera.h"
 #include "lua_collision.h"
 #include "lua_data.h"
+#include "lua_effects.h"
 #include "lua_filesystem.h"
 #include "lua_graphics.h"
 #include "lua_input.h"
@@ -33,6 +34,15 @@
 
 namespace G {
 
+// Start in the same logical coordinates as SDL resize events, even on
+// high-density displays and when the compositor overrides the launch size.
+static IVec2 InitialViewport(SDL_Window* window, const GameConfig& config) {
+  int w, h;
+  if (config.resizable && SDL_GetWindowSize(window, &w, &h) && w > 0 && h > 0)
+    return IVec(w, h);
+  return IVec(config.window_width, config.window_height);
+}
+
 Engine::Engine(Slice<const char*> args, sqlite3* db_, DbAssets* db_assets,
                const GameConfig& config_, size_t audio_channels,
                size_t audio_buffer_samples, SDL_Window* sdl_window,
@@ -45,7 +55,7 @@ Engine::Engine(Slice<const char*> args, sqlite3* db_, DbAssets* db_assets,
       save(allocator),
       window(sdl_window),
       shaders(allocator),
-      batch_renderer(GetWindowViewport(sdl_window), &shaders, allocator),
+      batch_renderer(InitialViewport(sdl_window, config_), &shaders, allocator),
       keyboard(allocator),
       controllers(allocator),
       actions(&keyboard, &mouse, &controllers, &touch, allocator),
@@ -53,26 +63,30 @@ Engine::Engine(Slice<const char*> args, sqlite3* db_, DbAssets* db_assets,
       renderer(*db_assets, &batch_renderer, db, allocator),
       lua_allocator(allocator->Alloc(kLuaArenaSize, kMaxAlign), kLuaArenaSize),
       lua(args, db, db_assets, &lua_allocator),
-      physics(FVec(config.window_width, config.window_height),
-              Physics::kPixelsPerMeter, allocator),
+      physics(
+          FVec(batch_renderer.GetViewport().x, batch_renderer.GetViewport().y),
+          Physics::kPixelsPerMeter, allocator),
       network(allocator),
       frame_allocator(allocator, kFrameArenaSize),
       pool(allocator, PoolThreadCount()),
       allocator_(allocator) {
+  RefreshWindowSize();
   if (config.nearest_filter) {
     batch_renderer.SetDefaultFilter(GL_NEAREST, GL_NEAREST);
   }
 }
 
-void Engine::Initialize() {
+void Engine::Initialize(bool temporary_save) {
   TIMER();
   filesystem.Initialize(config);
-  // Open the persistent save database.
+  // Keep automated games independent of the player's saved progress.
   char save_dir[1024];
-  GetUserSaveDir(config.app_name, save_dir, sizeof(save_dir));
-  auto save_result = save.Open(save_dir);
+  if (!temporary_save)
+    GetUserSaveDir(config.app_name, save_dir, sizeof(save_dir));
+  auto save_result = save.Open(temporary_save ? nullptr : save_dir);
   if (save_result.is_error()) {
-    ELOG("Failed to open save database at ", save_dir);
+    ELOG("Failed to open save database at ",
+         temporary_save ? ":memory:" : save_dir);
   }
   lua.LoadLibraries();
   lua.Register(&shaders);
@@ -99,6 +113,7 @@ void Engine::Initialize() {
   AddCameraLibrary(&lua);
   AddFilesystemLibrary(&lua);
   AddGraphicsLibrary(&lua);
+  AddEffectsLibrary(&lua);
   AddInputLibrary(&lua);
   AddLogLibrary(&lua);
   AddMathLibrary(&lua);
@@ -202,6 +217,18 @@ void Engine::StartFrame() {
   touch.InitForFrame();
 }
 
+void Engine::RefreshWindowSize() {
+  int w, h;
+  if (!SDL_GetWindowSize(window, &w, &h) || w <= 0 || h <= 0) return;
+  const auto pixels = GetWindowViewport(window);
+  if (pixels.x <= 0 || pixels.y <= 0) return;
+  const auto vp = batch_renderer.GetViewport();
+  const ViewportMapping mapping(FVec(w, h), FVec(vp.x, vp.y), pixels);
+  batch_renderer.SetMapping(mapping);
+  mouse.SetMapping(mapping);
+  touch.SetMapping(mapping);
+}
+
 void Engine::ForwardEventToLua(const SDL_Event& event) {
   if (event.type == SDL_EVENT_KEY_DOWN || event.type == SDL_EVENT_KEY_UP) {
     if (event.type == SDL_EVENT_KEY_DOWN) {
@@ -233,8 +260,10 @@ void Engine::ForwardEventToLua(const SDL_Event& event) {
       }
     }
     if (event.type == SDL_EVENT_MOUSE_MOTION) {
-      lua.HandleMouseMoved(FVec2(event.motion.x, event.motion.y),
-                           FVec2(event.motion.xrel, event.motion.yrel));
+      const auto& mapping = batch_renderer.mapping();
+      lua.HandleMouseMoved(
+          mapping.ToGame(FVec(event.motion.x, event.motion.y)),
+          mapping.ToGameDelta(FVec(event.motion.xrel, event.motion.yrel)));
     }
   }
   if (event.type == SDL_EVENT_TEXT_INPUT) {
@@ -243,21 +272,26 @@ void Engine::ForwardEventToLua(const SDL_Event& event) {
 }
 
 void Engine::Reload(const HotReloadChanges& changes) {
-  timers.Clear();
+  if (changes.has_script_changes) {
+    timers.Clear();
+    physics.Clear();
+  }
   if (changes.has_audio_changes || changes.has_script_changes) {
     sound.StopAll();
   }
-  physics.Clear();
   assets->Load();
 }
 
 void Engine::HandleEvent(const SDL_Event& event) {
-  if (event.type == SDL_EVENT_WINDOW_RESIZED) {
-    if (config.resizable) {
+  if (event.type == SDL_EVENT_WINDOW_RESIZED ||
+      event.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED) {
+    if (event.type == SDL_EVENT_WINDOW_RESIZED && config.resizable &&
+        event.window.data1 > 0 && event.window.data2 > 0) {
       IVec2 new_viewport(event.window.data1, event.window.data2);
       batch_renderer.SetViewport(new_viewport);
       physics.UpdateDimensions(new_viewport);
     }
+    RefreshWindowSize();
   }
   if (event.type == SDL_EVENT_KEY_DOWN || event.type == SDL_EVENT_KEY_UP) {
     keyboard.PushEvent(event);

@@ -1,5 +1,6 @@
 #include "stats.h"
 
+#include <algorithm>
 #include <limits>
 
 #include "stringlib.h"
@@ -7,7 +8,8 @@
 namespace G {
 namespace {
 
-static constexpr double kMax = 16.0;
+// Half-millisecond bins through 128 ms, then logarithmic bins for stalls.
+constexpr size_t kLinearBins = 256;
 
 }  // namespace
 
@@ -27,21 +29,31 @@ void Stats::AddSample(double sample) {
   // Welford's algorithm.
   m2n_ += (sample - prev_avg) * (sample - avg_);
   stdev2_ = m2n_ / samples_;
-  const double raw = buckets_.size() * sample / kMax;
-  const size_t index = static_cast<size_t>(
-      std::max(0.0, std::min(buckets_.size() - 1.0, std::floor(raw))));
+  const double ms = std::max(0.0, sample);
+  size_t index =
+      ms < kLinearBins * 0.5
+          ? static_cast<size_t>(ms * 2)
+          : kLinearBins +
+                static_cast<size_t>(std::min(
+                    31.0, std::floor(std::log2(ms / (kLinearBins * 0.5)))));
   buckets_[index]++;
 }
 
 double Stats::Percentile(double percentile) const {
+  if (!samples_) return 0;
+  const double rank = std::max(1.0, samples_ * percentile / 100.0);
   double sum = 0;
   for (size_t i = 0; i < buckets_.size(); ++i) {
     sum += buckets_[i];
-    if (sum >= samples_ * (percentile / 100.0)) {
-      return (kMax * i) / buckets_.size();
+    if (sum >= rank) {
+      const double lower = i < kLinearBins
+                               ? i * 0.5
+                               : std::ldexp(kLinearBins * 0.5,
+                                            static_cast<int>(i - kLinearBins));
+      return std::clamp(lower, min_, max_);
     }
   }
-  return kMax;
+  return max_;
 }
 
 void AppendToString(const Stats& stats, StringBuffer& sink) {

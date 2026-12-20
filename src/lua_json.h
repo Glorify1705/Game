@@ -16,7 +16,8 @@ int LuaPushJsonValue(lua_State* state, yyjson_val* val);
 // node inside `doc`. Returns an error for unsupported types (function,
 // userdata, thread) or unrepresentable values (NaN, Inf).
 ErrorOr<yyjson_mut_val*> LuaToJsonValue(lua_State* state, int index,
-                                        yyjson_mut_doc* doc);
+                                        yyjson_mut_doc* doc, int depth = 0,
+                                        size_t* remaining = nullptr);
 
 void AddJsonLibrary(Lua* lua);
 LuaLibraryDef GetJsonLibraryDef();

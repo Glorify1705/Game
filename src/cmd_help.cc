@@ -63,7 +63,7 @@ void PrintCommandHelp(const char* prog, const CliCommand* cmd) {
       if (!flag.arg_name.empty()) {
         col.AppendF(" <%.*s>", (int)flag.arg_name.size(), flag.arg_name.data());
       }
-      printf("  %-24s%.*s\n", col.str(), (int)flag.description.size(),
+      printf("  %-24s  %.*s\n", col.str(), (int)flag.description.size(),
              flag.description.data());
     }
   }

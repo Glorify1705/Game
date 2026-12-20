@@ -13,25 +13,9 @@
 #include "circular_buffer.h"
 #include "dictionary.h"
 #include "vec.h"
+#include "viewport.h"
 
 namespace G {
-
-// Maps a window-space position to viewport space, accounting for
-// aspect-correct letterboxing (black bars on the sides or top/bottom).
-// Returns the input unchanged when either size is unset or they match.
-inline FVec2 MapWindowToViewport(FVec2 pos, FVec2 window_size,
-                                 FVec2 viewport_size) {
-  if (window_size.x <= 0 || viewport_size.x <= 0 ||
-      window_size == viewport_size) {
-    return pos;
-  }
-  const float scale_x = window_size.x / viewport_size.x;
-  const float scale_y = window_size.y / viewport_size.y;
-  const float scale = scale_x < scale_y ? scale_x : scale_y;
-  const FVec2 draw_size = viewport_size * scale;
-  const FVec2 offset = (window_size - draw_size) * 0.5f;
-  return (pos - offset) / scale;
-}
 
 class Keyboard {
  public:
@@ -121,14 +105,11 @@ class Mouse {
     if (test_mode_) return test_position_;
     float x, y;
     SDL_GetMouseState(&x, &y);
-    return MapWindowToViewport(FVec(x, y), window_size_, viewport_size_);
+    return mapping_.ToGame(FVec(x, y));
   }
 
   // Updates the window and viewport sizes for mouse coordinate mapping.
-  void SetWindowAndViewport(FVec2 window, FVec2 viewport) {
-    window_size_ = window;
-    viewport_size_ = viewport;
-  }
+  void SetMapping(const ViewportMapping& mapping) { mapping_ = mapping; }
 
   void InitForFrame() {
     previous_pressed_ = pressed_;
@@ -173,8 +154,7 @@ class Mouse {
   FVec2 mouse_wheel_ = FVec2::Zero();
   std::array<bool, 3> previous_pressed_, pressed_;
   FVec2 test_position_ = FVec2::Zero();
-  FVec2 window_size_ = FVec2::Zero();
-  FVec2 viewport_size_ = FVec2::Zero();
+  ViewportMapping mapping_;
   bool test_mode_ = false;
 };
 
@@ -314,10 +294,7 @@ class Touch {
   };
 
   // Updates the window and viewport sizes for coordinate mapping.
-  void SetWindowAndViewport(FVec2 window, FVec2 viewport) {
-    window_size_ = window;
-    viewport_size_ = viewport;
-  }
+  void SetMapping(const ViewportMapping& mapping) { mapping_ = mapping; }
 
   // Rolls per-frame edge state and frees slots released last frame.
   // Called from Engine::StartFrame like the other input devices.
@@ -371,8 +348,7 @@ class Touch {
   FVec2 SlotPosition(const Slot& slot) const;
 
   std::array<Slot, kMaxFingers> slots_;
-  FVec2 window_size_ = FVec2::Zero();
-  FVec2 viewport_size_ = FVec2::Zero();
+  ViewportMapping mapping_;
   bool test_mode_ = false;
 };
 

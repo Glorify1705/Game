@@ -19,7 +19,8 @@ SDL_Event FingerEvent(Uint32 type, int64_t id, float x, float y,
 
 TEST(MapWindowToViewport, IdentityWhenSizesMatch) {
   const FVec2 pos =
-      MapWindowToViewport(FVec(10, 20), FVec(100, 100), FVec(100, 100));
+      ViewportMapping(FVec(100, 100), FVec(100, 100), IVec(100, 100))
+          .ToGame(FVec(10, 20));
   EXPECT_FLOAT_EQ(pos.x, 10);
   EXPECT_FLOAT_EQ(pos.y, 20);
 }
@@ -27,7 +28,8 @@ TEST(MapWindowToViewport, IdentityWhenSizesMatch) {
 TEST(MapWindowToViewport, PillarboxedWiderWindow) {
   // 200x100 window, 100x100 viewport: scale 1, bars 50px on each side.
   const FVec2 pos =
-      MapWindowToViewport(FVec(150, 50), FVec(200, 100), FVec(100, 100));
+      ViewportMapping(FVec(200, 100), FVec(100, 100), IVec(200, 100))
+          .ToGame(FVec(150, 50));
   EXPECT_FLOAT_EQ(pos.x, 100);
   EXPECT_FLOAT_EQ(pos.y, 50);
 }
@@ -35,7 +37,8 @@ TEST(MapWindowToViewport, PillarboxedWiderWindow) {
 TEST(MapWindowToViewport, LetterboxedTallerWindow) {
   // 100x200 window, 100x100 viewport: scale 1, bars 50px top and bottom.
   const FVec2 pos =
-      MapWindowToViewport(FVec(50, 150), FVec(100, 200), FVec(100, 100));
+      ViewportMapping(FVec(100, 200), FVec(100, 100), IVec(100, 200))
+          .ToGame(FVec(50, 150));
   EXPECT_FLOAT_EQ(pos.x, 50);
   EXPECT_FLOAT_EQ(pos.y, 100);
 }
@@ -43,9 +46,35 @@ TEST(MapWindowToViewport, LetterboxedTallerWindow) {
 TEST(MapWindowToViewport, ScaledWindow) {
   // 200x200 window, 100x100 viewport: scale 2, no bars.
   const FVec2 pos =
-      MapWindowToViewport(FVec(100, 100), FVec(200, 200), FVec(100, 100));
+      ViewportMapping(FVec(200, 200), FVec(100, 100), IVec(200, 200))
+          .ToGame(FVec(100, 100));
   EXPECT_FLOAT_EQ(pos.x, 50);
   EXPECT_FLOAT_EQ(pos.y, 50);
+}
+
+TEST(ViewportMappingTest, DenseDisplayAndWindowResize) {
+  const ViewportMapping maximized(FVec(1920, 1200), FVec(1280, 800),
+                                  IVec(3840, 2400));
+  EXPECT_EQ(maximized.size, IVec(3840, 2400));
+  EXPECT_EQ(maximized.offset, IVec(0, 0));
+  EXPECT_EQ(maximized.ToGame(FVec(1368, 1113)), FVec(912, 742));
+  EXPECT_EQ(maximized.ToGameDelta(FVec(3, -6)), FVec(2, -4));
+  EXPECT_EQ(maximized.ToWindow(FVec(912, 742)), FVec(1368, 1113));
+
+  const ViewportMapping tiled(FVec(946, 1160), FVec(946, 1160),
+                              IVec(946, 1160));
+  EXPECT_EQ(tiled.size, IVec(946, 1160));
+  EXPECT_EQ(tiled.ToGame(FVec(473, 580)), FVec(473, 580));
+}
+
+TEST(ViewportMappingTest, OddSizedFramebufferAndMinimization) {
+  const ViewportMapping fit(FVec(946, 1160), FVec(1280, 800), IVec(946, 1160));
+  EXPECT_EQ(fit.size, IVec(946, 591));
+  EXPECT_EQ(fit.offset, IVec(0, 284));
+  EXPECT_FLOAT_EQ(fit.ToGame(FVec(473, 284)).y, 0);
+  EXPECT_FLOAT_EQ(fit.ToGame(FVec(473, 875)).y, 800);
+  const ViewportMapping minimized(FVec(946, 0), FVec(1280, 800), IVec(946, 0));
+  EXPECT_EQ(minimized.ToGame(FVec(25, 10)), FVec(25, 10));
 }
 
 TEST(TouchTest, FingerLifecycle) {
@@ -81,7 +110,8 @@ TEST(TouchTest, CanceledCountsAsRelease) {
 
 TEST(TouchTest, MultiFingerCountAndPositions) {
   Touch touch;
-  touch.SetWindowAndViewport(FVec(200, 100), FVec(100, 100));
+  touch.SetMapping(
+      ViewportMapping(FVec(200, 100), FVec(100, 100), IVec(200, 100)));
   touch.PushEvent(FingerEvent(SDL_EVENT_FINGER_DOWN, 1, 0.5f, 0.5f));
   touch.PushEvent(FingerEvent(SDL_EVENT_FINGER_DOWN, 2, 0.75f, 0.5f));
   EXPECT_EQ(touch.DownCount(), 2u);
@@ -117,7 +147,8 @@ TEST(TouchTest, EleventhFingerDropped) {
 
 TEST(TouchTest, MotionUpdatesPosition) {
   Touch touch;
-  touch.SetWindowAndViewport(FVec(100, 100), FVec(100, 100));
+  touch.SetMapping(
+      ViewportMapping(FVec(100, 100), FVec(100, 100), IVec(100, 100)));
   touch.PushEvent(FingerEvent(SDL_EVENT_FINGER_DOWN, 1, 0.1f, 0.1f));
   touch.PushEvent(FingerEvent(SDL_EVENT_FINGER_MOTION, 1, 0.9f, 0.8f));
   Touch::Finger finger;
@@ -129,7 +160,8 @@ TEST(TouchTest, MotionUpdatesPosition) {
 TEST(TouchTest, TestModeUsesViewportCoordinates) {
   Touch touch;
   touch.SetTestMode(true);
-  touch.SetWindowAndViewport(FVec(200, 100), FVec(100, 100));
+  touch.SetMapping(
+      ViewportMapping(FVec(200, 100), FVec(100, 100), IVec(200, 100)));
   touch.InjectFingerDown(1, 42, 24, 1.0f);
   Touch::Finger finger;
   ASSERT_EQ(touch.GetFingers(&finger, 1), 1u);

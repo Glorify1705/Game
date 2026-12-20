@@ -29,7 +29,7 @@ class Save {
   Save(const Save&) = delete;
   Save& operator=(const Save&) = delete;
 
-  // Opens (or creates) the database at the given directory path.
+  // Opens the database in the given directory, or in memory for nullptr.
   // Creates the directory if needed, enables WAL mode, and prepares
   // all cached statements.
   ErrorOr<void> Open(const char* save_dir);

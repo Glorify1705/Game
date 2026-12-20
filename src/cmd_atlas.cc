@@ -1,9 +1,11 @@
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <string_view>
 
 #include "cli.h"
+#include "cli_metadata.h"
 #include "defer.h"
 #include "image.h"
 #include "libraries/stb_image.h"
@@ -171,9 +173,10 @@ bool ParseSize(const char* str, int* out_w, int* out_h) {
   const char* x = strchr(str, 'x');
   if (x == nullptr) x = strchr(str, 'X');
   if (x == nullptr) return false;
-  *out_w = atoi(str);
-  *out_h = atoi(x + 1);
-  return *out_w > 0 && *out_h > 0;
+  return ParseUnsigned(std::string_view(str, x - str), out_w) &&
+         ParseUnsigned(x + 1, out_h) && *out_w > 0 && *out_h > 0 &&
+         *out_w <= 65535 && *out_h <= 65535 &&
+         static_cast<size_t>(*out_w) * *out_h <= 4096 * 4096;
 }
 
 // Parsed command-line arguments for `game atlas`.
@@ -189,29 +192,19 @@ struct AtlasArgs {
 };
 
 // Parse atlas command-line arguments.
-ErrorOr<AtlasArgs> ParseAtlasArgs(Slice<const char*> args) {
+ErrorOr<AtlasArgs> ParseAtlasArgs(const CliArgs& cli) {
   AtlasArgs out;
-  for (size_t i = 1; i < args.size(); ++i) {
-    std::string_view arg = args[i];
-    if ((arg == "-o" || arg == "--output") && i + 1 < args.size()) {
-      out.output_dir = args[++i];
-    } else if (arg == "--name" && i + 1 < args.size()) {
-      out.name = args[++i];
-    } else if (arg == "--size" && i + 1 < args.size()) {
-      if (!ParseSize(args[++i], &out.atlas_w, &out.atlas_h)) {
-        fprintf(stderr, "Error: invalid size '%s'. Use WxH (e.g. 1024x1024).\n",
-                args[i]);
-        return Error::Message("invalid atlas size");
-      }
-    } else if (arg == "--padding" && i + 1 < args.size()) {
-      out.padding = atoi(args[++i]);
-    } else if (arg == "--extrude" && i + 1 < args.size()) {
-      out.extrude = atoi(args[++i]);
-    } else if (arg == "--recursive") {
-      out.recursive = true;
-    } else if (arg[0] != '-') {
-      out.input_dir = args[i];
-    }
+  out.input_dir = cli.positional;
+  out.output_dir = cli.Get("output", out.output_dir);
+  out.name = cli.Get("name", out.name);
+  out.recursive = cli.Get("recursive");
+  if (!ParseSize(cli.Get("size", "2048x2048"), &out.atlas_w, &out.atlas_h) ||
+      !ParseUnsigned(cli.Get("padding", "1"), &out.padding) ||
+      !ParseUnsigned(cli.Get("extrude", "0"), &out.extrude) ||
+      out.padding > 65535 || out.extrude > 65535 ||
+      2 * (out.padding + out.extrude) >= std::min(out.atlas_w, out.atlas_h)) {
+    fprintf(stderr, "Error: invalid atlas size, padding or extrusion.\n");
+    return Error::Message("invalid atlas dimensions");
   }
 
   if (out.input_dir == nullptr) {
@@ -299,37 +292,14 @@ ErrorOr<void> WriteAtlasPage(const AtlasArgs& opts, int atlas_index,
   return {};
 }
 
-void PrintHelp() {
-  printf("Usage: game atlas <input-dir> [options]\n");
-  printf("\n");
-  printf("Packs sprite images into a texture atlas. Outputs a QOI atlas\n");
-  printf("image and a .sprites.json metadata file. Sprites that don't fit\n");
-  printf("in a single atlas are split across multiple pages.\n");
-  printf("\n");
-  printf("Arguments:\n");
-  printf("  input-dir             Directory containing sprite images\n");
-  printf("\n");
-  printf("Options:\n");
-  printf("  -o, --output <dir>    Output directory (default: current directory)\n");
-  printf("  --name <name>         Atlas base name (default: atlas)\n");
-  printf("  --size <WxH>          Atlas dimensions (default: 2048x2048)\n");
-  printf("  --padding <px>        Padding between sprites (default: 1)\n");
-  printf("  --extrude <px>        Edge extrusion in pixels (default: 0)\n");
-  printf("  --recursive           Recurse into subdirectories\n");
-}
-
 }  // namespace
 
 int CmdAtlas(Slice<const char*> args, Allocator* allocator) {
-  for (size_t i = 1; i < args.size(); ++i) {
-    std::string_view arg = args[i];
-    if (arg == "--help" || arg == "-h") {
-      PrintHelp();
-      return 0;
-    }
-  }
+  CliArgs cli;
+  if (!cli.Parse(args)) return 1;
+  if (cli.help) return CmdHelp("game", args[0]);
 
-  auto parse_result = ParseAtlasArgs(args);
+  auto parse_result = ParseAtlasArgs(cli);
   if (parse_result.is_error()) return 1;
   AtlasArgs opts = parse_result.value();
 

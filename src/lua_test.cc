@@ -5,11 +5,83 @@
 #include "clock.h"
 #include "input.h"
 #include "lua.h"
+#include "lua_json.h"
 
 namespace G {
 namespace {
 
+std::string_view ObservationName(lua_State* state) {
+  luaL_checktype(state, 1, LUA_TSTRING);
+  auto name = GetLuaString(state, 1);
+  if (name.empty()) luaL_argerror(state, 1, "expected a nonempty name");
+  return name;
+}
+
+int Metric(lua_State* state) {
+  auto* report = Registry<Lua>::Retrieve(state)->Report();
+  if (!report) return 0;
+  auto name = ObservationName(state);
+  luaL_checktype(state, 2, LUA_TNUMBER);
+  double value = lua_tonumber(state, 2);
+  if (!std::isfinite(value))
+    return luaL_argerror(state, 2, "expected a finite number");
+  auto* doc = report->doc;
+  if (!report->metrics)
+    report->metrics =
+        yyjson_mut_obj_add_obj(doc, yyjson_mut_doc_get_root(doc), "metrics");
+  auto* existing =
+      yyjson_mut_obj_getn(report->metrics, name.data(), name.size());
+  if (existing) {
+    yyjson_mut_set_real(existing, value);
+  } else {
+    auto* key = yyjson_mut_strncpy(doc, name.data(), name.size());
+    yyjson_mut_obj_add(report->metrics, key, yyjson_mut_real(doc, value));
+  }
+  return 0;
+}
+
+int Event(lua_State* state) {
+  auto* report = Registry<Lua>::Retrieve(state)->Report();
+  if (!report) return 0;
+  auto name = ObservationName(state);
+  auto* doc = report->doc;
+  yyjson_mut_val* data = nullptr;
+  if (!lua_isnoneornil(state, 2)) {
+    luaL_checktype(state, 2, LUA_TTABLE);
+    size_t remaining = 4096;
+    {
+      auto result = LuaToJsonValue(state, 2, doc, 0, &remaining);
+      if (result.is_error()) {
+        auto message = result.error().message();
+        lua_pushlstring(state, message.data(), message.size());
+      } else {
+        data = result.release_value();
+      }
+    }
+    if (!data) return lua_error(state);
+  }
+  if (!report->events)
+    report->events =
+        yyjson_mut_obj_add_arr(doc, yyjson_mut_doc_get_root(doc), "events");
+  auto* event = yyjson_mut_arr_add_obj(doc, report->events);
+  yyjson_mut_obj_add_uint(doc, event, "frame", report->frame);
+  yyjson_mut_obj_add_strncpy(doc, event, "name", name.data(), name.size());
+  if (data) yyjson_mut_obj_add_val(doc, event, "data", data);
+  return 0;
+}
+
 const struct LuaApiFunction kTestLib[] = {
+    {"metric",
+     "Store the latest finite number for this name in results.json.",
+     {{"name", "metric name", "string"}, {"value", "latest value", "number"}},
+     {},
+     Metric},
+    {"event",
+     "Record a frame-stamped event and snapshot optional JSON data in "
+     "results.json.",
+     {{"name", "event name", "string"}, {"data?", "event payload", "table"}},
+     {},
+     Event},
     {"key_down",
      "Injects a key-down event for the named key.",
      {{"key", "the key name", "string"}},
@@ -166,13 +238,11 @@ const struct LuaApiFunction kTestLib[] = {
        return lua_yield(state, 1);
      }},
     {"is_active",
-     "Returns true if the engine is running under --test (a test coroutine "
-     "is driving input).",
+     "Returns true throughout --test, including during init.",
      {},
      {{"active", "whether test mode is active", "boolean"}},
      [](lua_State* state) {
-       lua_pushboolean(state,
-                       Registry<Lua>::Retrieve(state)->TestCoroutineActive());
+       lua_pushboolean(state, Registry<Lua>::Retrieve(state)->InTestMode());
        return 1;
      }},
     {"assert_true",

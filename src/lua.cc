@@ -627,7 +627,6 @@ void Lua::FlushCompilationCache() {
     MUST(stmt.Step());
     stmt.Reset();
   }
-  sqlite3_exec(db_, "END TRANSACTION", nullptr, nullptr, nullptr);
 }
 
 void Lua::LoadMetatable(const char* metatable_name, const luaL_Reg* registers,
@@ -1024,16 +1023,30 @@ void Lua::HandleMouseMoved(FVec2 pos, FVec2 delta) {
   lua_pop(state_, 1);
 }
 
-void Lua::StartTestCoroutine() {
+void Lua::StartTestCoroutine(const char* scenario) {
   LUA_CHECK_STACK(state_);
 
   if (!error_.empty()) return;
   READY();
   lua_getglobal(state_, "_Game");
-  lua_getfield(state_, -1, "test_inputs");
+  if (scenario) {
+    lua_pushliteral(state_, "scenarios");
+    lua_rawget(state_, -2);
+    if (lua_istable(state_, -1)) {
+      lua_pushstring(state_, scenario);
+      lua_rawget(state_, -2);
+      lua_remove(state_, -2);
+    } else {
+      lua_pop(state_, 1);
+      lua_pushnil(state_);
+    }
+  } else {
+    lua_getfield(state_, -1, "test_inputs");
+  }
   if (!lua_isfunction(state_, -1)) {
     lua_pop(state_, 2);
-    LOG("No _Game.test_inputs function defined; nothing to run in test mode");
+    LOG("Missing test: ", scenario ? scenario : "test_inputs");
+    test_exit_code_ = 2;
     Stop();
     return;
   }

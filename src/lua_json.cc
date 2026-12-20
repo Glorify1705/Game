@@ -110,7 +110,14 @@ int LuaPushJsonValue(lua_State* state, yyjson_val* val) {
 }
 
 ErrorOr<yyjson_mut_val*> LuaToJsonValue(lua_State* state, int index,
-                                        yyjson_mut_doc* doc) {
+                                        yyjson_mut_doc* doc, int depth,
+                                        size_t* remaining) {
+  if (depth > 64 || !lua_checkstack(state, 3))
+    return Error::Message("JSON nesting too deep or cyclic table");
+  if (remaining) {
+    if (!*remaining) return Error::Message("event payload exceeds 4096 values");
+    --*remaining;
+  }
   int type = lua_type(state, index);
   switch (type) {
     case LUA_TNIL:
@@ -123,8 +130,8 @@ ErrorOr<yyjson_mut_val*> LuaToJsonValue(lua_State* state, int index,
       if (std::isinf(n)) return Error::Message("cannot encode Inf as JSON");
       // Use integer encoding when the value has no fractional part and fits
       // in a 64-bit signed integer, so 42 encodes as "42" not "42.0".
-      auto i = static_cast<int64_t>(n);
-      if (static_cast<double>(i) == n) return yyjson_mut_sint(doc, i);
+      if (n >= -0x1p63 && n < 0x1p63 && std::trunc(n) == n)
+        return yyjson_mut_sint(doc, static_cast<int64_t>(n));
       return yyjson_mut_real(doc, n);
     }
     case LUA_TSTRING: {
@@ -146,7 +153,7 @@ ErrorOr<yyjson_mut_val*> LuaToJsonValue(lua_State* state, int index,
           yyjson_mut_val* arr = yyjson_mut_arr(doc);
           for (size_t i = 1; i <= len; ++i) {
             lua_rawgeti(state, index, i);
-            auto result = LuaToJsonValue(state, -1, doc);
+            auto result = LuaToJsonValue(state, -1, doc, depth + 1, remaining);
             lua_pop(state, 1);
             if (result.is_error()) return result.release_error();
             yyjson_mut_arr_append(arr, result.release_value());
@@ -165,9 +172,12 @@ ErrorOr<yyjson_mut_val*> LuaToJsonValue(lua_State* state, int index,
         size_t klen = 0;
         const char* k = lua_tolstring(state, -2, &klen);
         yyjson_mut_val* key = yyjson_mut_strncpy(doc, k, klen);
-        auto result = LuaToJsonValue(state, -1, doc);
+        auto result = LuaToJsonValue(state, -1, doc, depth + 1, remaining);
         lua_pop(state, 1);
-        if (result.is_error()) return result.release_error();
+        if (result.is_error()) {
+          lua_pop(state, 1);  // Key left by lua_next.
+          return result.release_error();
+        }
         yyjson_mut_obj_add(obj, key, result.release_value());
       }
       return obj;

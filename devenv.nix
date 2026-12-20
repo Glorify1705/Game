@@ -72,6 +72,8 @@ in
     wrappedClangTidy
     wrappedIncludeCleaner
     libxkbcommon
+    wayland
+    wayland-scanner
     xorg.libX11
     xorg.libxcb
     xorg.libXcursor
@@ -90,6 +92,10 @@ in
   ];
 
   env.CCLS_LOCATION = "${pkgs.ccls}/bin/ccls";
+
+  # devenv 2.4 reads this even when dotenv is disabled. The locked
+  # module only populates it when enabled, so leave that definition in charge.
+  dotenv.resolved = lib.mkDefault {};
 
   enterShell = ''
     export CC="${pkgs.clang}/bin/clang";
@@ -119,10 +125,16 @@ in
   scripts."game-build-win64".exec      = ''exec "$DEVENV_ROOT/scripts/game-build-win64.sh" "$@"'';
   scripts."game-build-web".exec        = ''exec "$DEVENV_ROOT/scripts/game-build-web.sh" "$@"'';
 
+  # Keep the full-repository check in the test graph. Shell startup should
+  # install the hooks without running the formatter over the working tree.
+  tasks."devenv:git-hooks:run".after = lib.mkForce [];
+  tasks."devenv:enterTest".after = lib.mkForce [];
+
   git-hooks.hooks = {
     clang-format = {
       enable = true;
-      excludes = [ "^libraries/SDL3/" ];
+      # Only format project sources in languages configured in .clang-format.
+      excludes = [ "^libraries/" "\\.(proto|m|mm)$" ];
     };
 
 		donotsubmit = {
@@ -141,6 +153,10 @@ in
 			name = "clang-tidy";
 
 			entry = "scripts/run-clang-tidy.sh";
+
+			# The script reads the staged list itself and shares one build tree.
+			pass_filenames = false;
+			require_serial = true;
 
 			excludes = [ "^libraries/SDL3/" ];
 		};

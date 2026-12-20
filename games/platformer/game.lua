@@ -149,6 +149,23 @@ function M:update(t, dt)
   end
 end
 
+-- Exercise the actual input, gravity and tile collision code over 120 ticks.
+function M:test_inputs()
+  G.test.wait_frames(45)
+  G.test.assert_true(player.on_ground, "spawn should settle on the terrain")
+  local x, y = player.x, player.y
+  G.test.key_down("space")
+  G.test.key_down("right")
+  G.test.wait_frames(1)
+  G.test.key_up("space")
+  G.test.wait_frames(14)
+  G.test.key_up("right")
+  G.test.assert_true(player.x > x, "right should increase world X")
+  G.test.assert_true(player.y < y and player.vy < 0, "jump should move upward")
+  G.test.wait_frames(60)
+  G.test.assert_true(not dead and player.on_ground, "jump should end on terrain")
+end
+
 function M:draw()
   G.graphics.clear(100, 150, 230, 255)
 

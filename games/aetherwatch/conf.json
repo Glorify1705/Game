@@ -1,0 +1,11 @@
+{
+  "width": 1280,
+  "height": 800,
+  "title": "Aetherwatch | The Prism Foundry",
+  "resizable": true,
+  "centered": true,
+  "msaa_samples": 4,
+  "org_name": "Clockspire",
+  "app_name": "Aetherwatch",
+  "version": "0.1"
+}

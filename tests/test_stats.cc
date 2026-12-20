@@ -1,8 +1,7 @@
-#include "stats.h"
-
 #include <cmath>
 
 #include "gtest/gtest.h"
+#include "stats.h"
 
 namespace G {
 
@@ -81,7 +80,7 @@ TEST(StatsTest, NegativeSamplesNoOOB) {
 
 TEST(StatsTest, PercentileAllSameBucket) {
   Stats s;
-  // All samples in the same bucket (around 1.0, kMax=16, bucket 2 of 32).
+  // All samples in the same bucket.
   for (int i = 0; i < 100; ++i) {
     s.AddSample(1.0);
   }
@@ -105,12 +104,21 @@ TEST(StatsTest, PercentileSpread) {
 }
 
 TEST(StatsTest, LargeSampleAboveMax) {
-  // Samples >= kMax (16.0) should clamp to last bucket, not crash.
+  // Long stalls remain distinguishable.
   Stats s;
   s.AddSample(100.0);
   s.AddSample(1000.0);
   EXPECT_EQ(s.samples(), 2);
   EXPECT_EQ(s.max(), 1000.0);
+  EXPECT_EQ(s.Percentile(50), 100);
+  EXPECT_EQ(s.Percentile(99), 512);
+}
+
+TEST(StatsTest, SlowFrames) {
+  Stats s;
+  for (double ms : {16.7, 22.2, 38.8, 101.2}) s.AddSample(ms);
+  EXPECT_EQ(s.Percentile(50), 22);
+  EXPECT_EQ(s.Percentile(99), 101);
 }
 
 TEST(StatsTest, AppendToStringEmpty) {

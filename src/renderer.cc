@@ -54,6 +54,29 @@ constexpr int kAtlasGutter = 2;
 // Bump this when SDF generation parameters change to invalidate cached atlases.
 constexpr uint64_t kSDFCacheVersion = 1;
 
+// Straight-alpha sources need separate alpha factors so that translucent
+// content drawn into an offscreen canvas retains its coverage.
+void ApplyBlendMode(BlendMode mode) {
+  switch (mode) {
+    case BLEND_ALPHA:
+      OPENGL_CALL(glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA,
+                                      GL_ONE, GL_ONE_MINUS_SRC_ALPHA));
+      break;
+    case BLEND_ADD:
+      OPENGL_CALL(glBlendFunc(GL_SRC_ALPHA, GL_ONE));
+      break;
+    case BLEND_MULTIPLY:
+      OPENGL_CALL(glBlendFunc(GL_DST_COLOR, GL_ZERO));
+      break;
+    case BLEND_REPLACE:
+      OPENGL_CALL(glBlendFunc(GL_ONE, GL_ZERO));
+      break;
+    case BLEND_PREMULTIPLIED:
+      OPENGL_CALL(glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA));
+      break;
+  }
+}
+
 }  // namespace
 
 constexpr size_t kCommandMemory = kRenderCommandMemory;
@@ -84,7 +107,7 @@ constexpr size_t BatchRenderer::SizeOfCommand(CommandType t) {
       Align(sizeof(SetCanvas), kAlign),
       Align(sizeof(SetBlendMode), kAlign),
       Align(sizeof(ClearColor), kAlign),
-      Align(sizeof(SDFOutline), kAlign),
+      Align(sizeof(SDFStyle), kAlign),
       Align(sizeof(SetScissorRect), kAlign),
       Align(sizeof(ClearScissorRect), kAlign),
       Align(sizeof(BeginStencilWriteCmd), kAlign),
@@ -125,8 +148,8 @@ constexpr std::string_view BatchRenderer::CommandName(CommandType t) {
       return "SET_BLEND_MODE";
     case kClearColor:
       return "CLEAR_COLOR";
-    case kSetSDFOutline:
-      return "SET_SDF_OUTLINE";
+    case kSetSDFStyle:
+      return "SET_SDF_STYLE";
     case kSetScissor:
       return "SET_SCISSOR";
     case kClearScissor:
@@ -182,13 +205,46 @@ class BatchRenderer::CommandIterator {
   size_t pos_ = 0, remaining_ = 0, i_ = 0;
 };
 
+void BatchRenderer::PushLinePoints(Slice<FVec2> ps) {
+  // Repeat the last endpoint when splitting so no segment is lost.
+  constexpr size_t kChunk = 65536;
+  for (size_t start = 0; start + 1 < ps.size();) {
+    const size_t n = std::min(kChunk, ps.size() - start);
+    AddCommand(kStartLine, StartLine{});
+    AddCommand(kAddLinePoint, static_cast<uint32_t>(n), ps.data() + start,
+               n * sizeof(FVec2));
+    AddCommand(kEndLine, EndLine{});
+    start += n - 1;
+  }
+}
+
 void BatchRenderer::AddCommand(CommandType command, uint32_t count,
                                const void* data, size_t size) {
   if (command != kDone) {
+    // Count geometry while recording. A compact command can expand into
+    // several vertices, so either arena can fill up first.
+    size_t vertices = 0, indices = 0;
+    if (command == kRenderQuad) {
+      vertices = 4;
+      indices = 6;
+    } else if (command == kRenderTrig) {
+      vertices = indices = 3;
+    } else if (command == kAddLinePoint) {
+      vertices = count;
+      indices = 2 * (count - 1);
+    }
     const size_t aligned = Align(size, alignof(Command));
-    if (pos_ + aligned > kCommandMemory) {
+    const size_t scratch_bytes =
+        (vertex_count_ + vertices) * sizeof(VertexData) +
+        (index_count_ + indices) * sizeof(GLuint);
+    // Reserve a queue entry for Finish() before copying any command data.
+    if (commands_.size() + 1 >= commands_.capacity() ||
+        pos_ + aligned > kCommandMemory ||
+        scratch_bytes + 128 > kRenderScratchSize) {
       FlushAndContinue();
     }
+    vertex_count_ += vertices;
+    index_count_ += indices;
     std::memcpy(&command_buffer_[pos_], data, size);
     // Advance by the actual byte count written, rounded up to
     // alignof(Command), so the next command starts on a Command-aligned
@@ -201,11 +257,8 @@ void BatchRenderer::AddCommand(CommandType command, uint32_t count,
   // Check if we need a new queue entry or can merge with the previous one.
   bool needs_new_entry = commands_.empty() ||
                          commands_.back().type != command ||
-                         commands_.back().count == kMaxCount;
+                         count > kMaxCount - commands_.back().count;
   if (needs_new_entry) {
-    if (commands_.size() == commands_.capacity()) {
-      FlushAndContinue();
-    }
     commands_.Push(QueueEntry{.type = command, .count = count});
   } else {
     commands_.back().count += count;
@@ -218,10 +271,11 @@ BatchRenderer::BatchRenderer(IVec2 viewport, Shaders* shaders,
       command_buffer_(static_cast<uint8_t*>(
           allocator->Alloc(kCommandMemory, alignof(Command)))),
       commands_(1 << 20, allocator),
-      tex_(256, allocator),
+      tex_(1024, allocator),
       shaders_(shaders),
       viewport_(viewport),
-      window_size_(viewport),
+      mapping_(FVec(viewport.x, viewport.y), FVec(viewport.x, viewport.y),
+               viewport),
       render_scratch_(allocator, kRenderScratchSize) {
   CHECK(command_buffer_ != nullptr, "BatchRenderer: failed to allocate ",
         kCommandMemory, " byte command buffer");
@@ -393,17 +447,8 @@ size_t BatchRenderer::LoadTexture(const void* data, size_t width,
                                   size_t height) {
   GLuint tex;
   const size_t index = tex_.size();
-  // Check against the hardware texture unit limit.
-  GLint max_units = 0;
-  glGetIntegerv(GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS, &max_units);
-  CHECK(static_cast<int>(index) < max_units, "Exceeded maximum texture units (",
-        max_units, "). Loaded ", index,
-        " textures. "
-        "This usually means too many individual images are being loaded. "
-        "Combine small images into spritesheets, or remove unused assets "
-        "(e.g. zip files with many PNGs).");
   OPENGL_CALL(glGenTextures(1, &tex));
-  OPENGL_CALL(glActiveTexture(GL_TEXTURE0 + index));
+  OPENGL_CALL(glActiveTexture(GL_TEXTURE0));
   OPENGL_CALL(glBindTexture(GL_TEXTURE_2D, tex));
   OPENGL_CALL(glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT));
   OPENGL_CALL(glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT));
@@ -425,7 +470,7 @@ size_t BatchRenderer::LoadFontTexture(const void* data, size_t width,
   GLuint tex;
   const size_t index = tex_.size();
   OPENGL_CALL(glGenTextures(1, &tex));
-  OPENGL_CALL(glActiveTexture(GL_TEXTURE0 + index));
+  OPENGL_CALL(glActiveTexture(GL_TEXTURE0));
   OPENGL_CALL(glBindTexture(GL_TEXTURE_2D, tex));
   OPENGL_CALL(
       glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE));
@@ -449,7 +494,7 @@ size_t BatchRenderer::LoadFontTexture(const void* data, size_t width,
 
 size_t BatchRenderer::RegisterTexture(GLuint tex) {
   const size_t index = tex_.size();
-  OPENGL_CALL(glActiveTexture(GL_TEXTURE0 + index));
+  OPENGL_CALL(glActiveTexture(GL_TEXTURE0));
   OPENGL_CALL(glBindTexture(GL_TEXTURE_2D, tex));
   tex_.Push(tex);
   return index;
@@ -511,7 +556,7 @@ void BatchRenderer::SetupGLState() {
   OPENGL_CALL(glViewport(0, 0, viewport_.x, viewport_.y));
   OPENGL_CALL(glBindFramebuffer(GL_FRAMEBUFFER, render_target_));
   OPENGL_CALL(glEnable(GL_BLEND));
-  OPENGL_CALL(glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA));
+  ApplyBlendMode(BLEND_ALPHA);
   OPENGL_CALL(glBlendEquation(GL_FUNC_ADD));
   OPENGL_CALL(glDisable(GL_DEPTH_TEST));
   OPENGL_CALL(glDisable(GL_STENCIL_TEST));
@@ -587,29 +632,13 @@ void BatchRenderer::RenderParticlesBatch(const RenderParticlesCmd& rp,
                                          FrameStats& stats) {
   if (rp.count == 0) return;
   // Set particle blend mode.
-  switch (rp.blend) {
-    case BLEND_ALPHA:
-      OPENGL_CALL(glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA));
-      break;
-    case BLEND_ADD:
-      OPENGL_CALL(glBlendFunc(GL_SRC_ALPHA, GL_ONE));
-      break;
-    case BLEND_MULTIPLY:
-      OPENGL_CALL(glBlendFunc(GL_DST_COLOR, GL_ZERO));
-      break;
-    case BLEND_REPLACE:
-      OPENGL_CALL(glBlendFunc(GL_ONE, GL_ZERO));
-      break;
-    case BLEND_PREMULTIPLIED:
-      OPENGL_CALL(glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA));
-      break;
-  }
+  ApplyBlendMode(rp.blend);
   // Bind particle texture.
-  OPENGL_CALL(glActiveTexture(GL_TEXTURE0 + rp.texture_unit));
+  OPENGL_CALL(glActiveTexture(GL_TEXTURE0));
   OPENGL_CALL(glBindTexture(GL_TEXTURE_2D, tex_[rp.texture_unit]));
   // Switch to particle shader.
   shaders_->UseProgram("particle");
-  shaders_->SetUniformSilent("tex", static_cast<int>(rp.texture_unit));
+  shaders_->SetUniformSilent("tex", 0);
   shaders_->SetUniformSilent("projection", Ortho(0, viewport_w, 0, viewport_h));
   shaders_->SetUniformSilent("transform", transform);
   shaders_->SetUniformSilent("global_color", Color::White().ToFloat());
@@ -637,6 +666,7 @@ void BatchRenderer::FlushAndContinue() {
   RenderBatch();
   commands_.Clear();
   pos_ = 0;
+  vertex_count_ = index_count_ = 0;
   ReEmitState();
   flush_overflow_++;
 }
@@ -660,8 +690,9 @@ void BatchRenderer::ReEmitState() {
   if (rec_canvas_.fbo != render_target_) {
     AddCommand(kSetCanvas, rec_canvas_);
   }
-  if (rec_sdf_outline_.thickness > 0) {
-    AddCommand(kSetSDFOutline, rec_sdf_outline_);
+  if (rec_sdf_style_.thickness > 0 || rec_sdf_style_.weight != 0 ||
+      rec_sdf_style_.bevel != 0) {
+    AddCommand(kSetSDFStyle, rec_sdf_style_);
   }
   if (rec_scissor_enabled_) {
     AddCommand(kSetScissor, rec_scissor_);
@@ -677,31 +708,9 @@ void BatchRenderer::ReEmitState() {
 void BatchRenderer::RenderBatch() {
   render_scratch_.Reset();
   Allocator* scratch = &render_scratch_;
-  // Compute size of data.
-  size_t vertices_count = 0, indices_count = 0;
-  for (CommandIterator it(command_buffer_, &commands_); !it.Done();) {
-    const Command* c;
-    switch (it.Read(&c)) {
-      case kRenderQuad:
-        vertices_count += 4;
-        indices_count += 6;
-        break;
-      case kRenderTrig:
-        vertices_count += 3;
-        indices_count += 3;
-        break;
-      case kAddLinePoint:
-        vertices_count += 1;
-        indices_count += 1;
-        break;
-      default:
-        // Other commands do not add vertices.
-        break;
-    }
-  }
-  FixedArray<VertexData> vertices(vertices_count, scratch);
-  FixedArray<GLuint> indices(indices_count, scratch);
-  // Add data.
+  FixedArray<VertexData> vertices(vertex_count_, scratch);
+  FixedArray<GLuint> indices(index_count_, scratch);
+  bool first_point = true;
   Color color = Color::White();
   for (CommandIterator it(command_buffer_, &commands_); !it.Done();) {
     size_t current = vertices.size();
@@ -713,12 +722,12 @@ void BatchRenderer::RenderBatch() {
                        .tex_coords = FVec(q.q0.x, q.q1.y),
                        .origin = q.origin,
                        .angle = q.angle,
-                       .color = color});
+                       .color = q.bottom});
         vertices.Push({.position = FVec(q.p1.x, q.p1.y),
                        .tex_coords = q.q1,
                        .origin = q.origin,
                        .angle = q.angle,
-                       .color = color});
+                       .color = q.bottom});
         vertices.Push({.position = FVec(q.p1.x, q.p0.y),
                        .tex_coords = FVec(q.q1.x, q.q0.y),
                        .origin = q.origin,
@@ -739,7 +748,7 @@ void BatchRenderer::RenderBatch() {
                        .tex_coords = t.q0,
                        .origin = FVec(0, 0),
                        .angle = 0,
-                       .color = color});
+                       .color = t.first});
         vertices.Push({.position = FVec(t.p1.x, t.p1.y),
                        .tex_coords = t.q1,
                        .origin = FVec(0, 0),
@@ -754,6 +763,9 @@ void BatchRenderer::RenderBatch() {
           indices.Push(current + i);
         }
       }; break;
+      case kStartLine:
+        first_point = true;
+        break;
       case kAddLinePoint: {
         const AddLinePoint& l = c->add_line_point;
         vertices.Push({.position = l.p0,
@@ -761,7 +773,13 @@ void BatchRenderer::RenderBatch() {
                        .origin = FVec(0, 0),
                        .angle = 0,
                        .color = color});
-        indices.Push(current);
+        // Explicit pairs let independent paths share a GL_LINES draw
+        // without a segment connecting the end of one to the next.
+        if (!first_point) {
+          indices.Push(current - 1);
+          indices.Push(current);
+        }
+        first_point = false;
       }; break;
       case kSetColor:
         color = c->set_color.color;
@@ -775,7 +793,7 @@ void BatchRenderer::RenderBatch() {
   OPENGL_CALL(glBindVertexArray(vao_));
   OPENGL_CALL(glBindBuffer(GL_ARRAY_BUFFER, vbo_));
   OPENGL_CALL(glBufferData(GL_ARRAY_BUFFER, vertices.bytes(), vertices.data(),
-                           GL_STATIC_DRAW));
+                           GL_STREAM_DRAW));
   OPENGL_CALL(glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ebo_));
   OPENGL_CALL(glBufferData(GL_ELEMENT_ARRAY_BUFFER, indices.bytes(),
                            indices.data(), GL_STATIC_DRAW));
@@ -821,9 +839,11 @@ void BatchRenderer::RenderBatch() {
           reinterpret_cast<void*>(offsetof(VertexData, color))));
       OPENGL_CALL(glEnableVertexAttribArray(color_attribute));
     }
-    shaders_->SetUniformSilent("global_color", color.ToFloat());
+    // Draw colors are baked into the vertex buffer above. Applying the last
+    // recorded color again would tint every primitive in this shader batch.
+    shaders_->SetUniformSilent("global_color", Color::White().ToFloat());
   };
-  uint32_t current_shader_handle = current_shader_;
+  uint32_t current_shader_handle = StringIntern("pre_pass");
   set_program_state("pre_pass");
   // Render batches by finding changes to the OpenGL context.
   FrameStats stats = {};
@@ -834,8 +854,10 @@ void BatchRenderer::RenderBatch() {
   GLint primitives = GL_TRIANGLES;
   float line_width = 2.5;
   BlendMode blend_mode = BLEND_ALPHA;
-  float sdf_thickness = 0.0f;
-  float sdf_r = 0, sdf_g = 0, sdf_b = 0, sdf_a = 0;
+  // Uniforms persist on the program across frames. Always send the first style.
+  SDFStyle style = {};
+  bool style_set = false;
+  first_point = true;
   GLuint current_fbo = render_target_;
   int current_viewport_w = viewport_.x;
   int current_viewport_h = viewport_.y;
@@ -844,8 +866,10 @@ void BatchRenderer::RenderBatch() {
     auto flush = [&] {
       if (indices_start == indices_end) return;
       glLineWidth(line_width);
-      glActiveTexture(GL_TEXTURE0 + texture_unit);
-      shaders_->SetUniformSilent("tex", texture_unit);
+      // Each batch samples one texture. Its index in tex_ can exceed the
+      // number of hardware samplers, so reuse unit zero on every bind.
+      glActiveTexture(GL_TEXTURE0);
+      shaders_->SetUniformSilent("tex", 0);
       shaders_->SetUniformSilent(
           "projection", Ortho(0, current_viewport_w, 0, current_viewport_h));
       shaders_->SetUniformSilent("transform", transform);
@@ -866,25 +890,35 @@ void BatchRenderer::RenderBatch() {
     stats.commands++;
     switch (it.Read(&c)) {
       case kRenderQuad:
-        if (primitives != GL_TRIANGLES) flush();
+        if (primitives != GL_TRIANGLES) {
+          flush();
+          stats.flush_line_end++;
+        }
         primitives = GL_TRIANGLES;
         indices_end += 6;
         break;
       case kRenderTrig:
-        if (primitives != GL_TRIANGLES) flush();
+        if (primitives != GL_TRIANGLES) {
+          flush();
+          stats.flush_line_end++;
+        }
         primitives = GL_TRIANGLES;
         indices_end += 3;
         break;
       case kStartLine:
-        if (primitives != GL_LINE_STRIP) flush();
-        primitives = GL_LINE_STRIP;
+        first_point = true;
         break;
       case kAddLinePoint:
-        indices_end += 1;
+        // A capacity flush can put the start marker in the previous batch.
+        if (first_point) {
+          if (primitives != GL_LINES) flush();
+          primitives = GL_LINES;
+        } else {
+          indices_end += 2;
+        }
+        first_point = false;
         break;
       case kEndLine:
-        flush();
-        stats.flush_line_end++;
         break;
       case kSetTransform:
         if (c->set_transform.transform == transform) {
@@ -941,23 +975,7 @@ void BatchRenderer::RenderBatch() {
         flush();
         stats.flush_blend++;
         blend_mode = c->set_blend_mode.mode;
-        switch (c->set_blend_mode.mode) {
-          case BLEND_ALPHA:
-            OPENGL_CALL(glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA));
-            break;
-          case BLEND_ADD:
-            OPENGL_CALL(glBlendFunc(GL_SRC_ALPHA, GL_ONE));
-            break;
-          case BLEND_MULTIPLY:
-            OPENGL_CALL(glBlendFunc(GL_DST_COLOR, GL_ZERO));
-            break;
-          case BLEND_REPLACE:
-            OPENGL_CALL(glBlendFunc(GL_ONE, GL_ZERO));
-            break;
-          case BLEND_PREMULTIPLIED:
-            OPENGL_CALL(glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA));
-            break;
-        }
+        ApplyBlendMode(blend_mode);
         break;
       case kClearColor:
         flush();
@@ -970,28 +988,26 @@ void BatchRenderer::RenderBatch() {
         OPENGL_CALL(glStencilMask(0x00));
         break;
       case kSetColor:
-        color = c->set_color.color;
+        // Already consumed when constructing vertices.
         break;
-      case kSetSDFOutline:
-        if (c->sdf_outline.thickness == sdf_thickness &&
-            c->sdf_outline.r == sdf_r && c->sdf_outline.g == sdf_g &&
-            c->sdf_outline.b == sdf_b && c->sdf_outline.a == sdf_a) {
+      case kSetSDFStyle: {
+        const auto& next = c->sdf_style;
+        if (style_set && style.outline == next.outline &&
+            style.thickness == next.thickness && style.weight == next.weight &&
+            style.bevel == next.bevel) {
           stats.redundant_sdf_outline++;
           break;
         }
         flush();
         stats.flush_other++;
-        sdf_thickness = c->sdf_outline.thickness;
-        sdf_r = c->sdf_outline.r;
-        sdf_g = c->sdf_outline.g;
-        sdf_b = c->sdf_outline.b;
-        sdf_a = c->sdf_outline.a;
-        shaders_->SetUniformSilentF("u_outline_thickness",
-                                    c->sdf_outline.thickness);
-        shaders_->SetUniformSilent("u_outline_color",
-                                   FVec(c->sdf_outline.r, c->sdf_outline.g,
-                                        c->sdf_outline.b, c->sdf_outline.a));
+        style = next;
+        style_set = true;
+        shaders_->SetUniformSilentF("u_outline_thickness", style.thickness);
+        shaders_->SetUniformSilent("u_outline_color", style.outline);
+        shaders_->SetUniformSilentF("u_weight", style.weight);
+        shaders_->SetUniformSilentF("u_bevel", style.bevel);
         break;
+      }
       case kSetScissor:
         flush();
         stats.flush_other++;
@@ -1048,27 +1064,10 @@ void BatchRenderer::RenderBatch() {
         set_program_state(current_shader_handle
                               ? StringByHandle(current_shader_handle)
                               : std::string_view("pre_pass"));
-        switch (blend_mode) {
-          case BLEND_ALPHA:
-            OPENGL_CALL(glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA));
-            break;
-          case BLEND_ADD:
-            OPENGL_CALL(glBlendFunc(GL_SRC_ALPHA, GL_ONE));
-            break;
-          case BLEND_MULTIPLY:
-            OPENGL_CALL(glBlendFunc(GL_DST_COLOR, GL_ZERO));
-            break;
-          case BLEND_REPLACE:
-            OPENGL_CALL(glBlendFunc(GL_ONE, GL_ZERO));
-            break;
-          case BLEND_PREMULTIPLIED:
-            OPENGL_CALL(glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA));
-            break;
-        }
+        ApplyBlendMode(blend_mode);
         break;
       }
       case kDone:
-        color = Color::White();
         flush();
         break;
     }
@@ -1078,7 +1077,7 @@ void BatchRenderer::RenderBatch() {
     OPENGL_CALL(glBindFramebuffer(GL_FRAMEBUFFER, render_target_));
     OPENGL_CALL(glViewport(0, 0, viewport_.x, viewport_.y));
   }
-  AccumulateStats(stats, static_cast<int>(vertices_count));
+  AccumulateStats(stats, static_cast<int>(vertex_count_));
 }
 
 void BatchRenderer::AccumulateStats(const FrameStats& stats,
@@ -1104,7 +1103,6 @@ void BatchRenderer::AccumulateStats(const FrameStats& stats,
 
 void BatchRenderer::Render() {
   PROFILE_SCOPE;
-  frame_stats_ = {};
   SetupGLState();
   RenderBatch();
   frame_stats_.flush_overflow = flush_overflow_;
@@ -1125,17 +1123,10 @@ void BatchRenderer::Render() {
   {
     GL::VertexArrayScope vao(screen_quad_vao_);
     GL::TextureScope tex(GL_TEXTURE_2D, downsampled_texture_);
-    // Fit viewport into window preserving aspect ratio (letterbox).
-    FVec2 vp(viewport_.x, viewport_.y);
-    FVec2 win(window_size_.x, window_size_.y);
-    float scale_x = win.x / vp.x;
-    float scale_y = win.y / vp.y;
-    float scale = scale_x < scale_y ? scale_x : scale_y;
-    FVec2 draw_size = vp * scale;
-    FVec2 offset = (win - draw_size) * 0.5f;
-    OPENGL_CALL(glViewport(
-        static_cast<int>(offset.x), static_cast<int>(offset.y),
-        static_cast<int>(draw_size.x), static_cast<int>(draw_size.y)));
+    // GL uses a bottom-left origin. SDL uses a top-left origin.
+    const auto& m = mapping_;
+    OPENGL_CALL(glViewport(m.offset.x, m.pixels.y - m.offset.y - m.size.y,
+                           m.size.x, m.size.y));
     OPENGL_CALL(glDrawArrays(GL_TRIANGLES, 0, 6));
   }
   frame_stats_.draw_calls++;
@@ -1334,17 +1325,13 @@ void Renderer::DrawRect(FVec2 top_left, FVec2 bottom_right, float angle) {
 
 void Renderer::DrawLine(FVec2 p0, FVec2 p1) {
   ClearTextureDedup();
-  renderer_->BeginLine();
   FVec2 ps[2] = {p0, p1};
   renderer_->PushLinePoints(Slice<FVec2>(ps, 2));
-  renderer_->FinishLine();
 }
 
 void Renderer::DrawLines(Slice<FVec2> ps) {
   ClearTextureDedup();
-  renderer_->BeginLine();
   renderer_->PushLinePoints(ps);
-  renderer_->FinishLine();
 }
 
 void Renderer::DrawTriangle(FVec2 p1, FVec2 p2, FVec2 p3) {
@@ -1372,14 +1359,7 @@ struct UnitCircle {
 static const UnitCircle<64> kCircle64;
 
 void Renderer::DrawCircle(FVec2 center, float radius) {
-  ClearTextureDedup();
-  for (size_t i = 0; i < 64; ++i) {
-    const FVec2 p0(center.x + radius * kCircle64.v[i].x,
-                   center.y + radius * kCircle64.v[i].y);
-    const FVec2 p1(center.x + radius * kCircle64.v[i + 1].x,
-                   center.y + radius * kCircle64.v[i + 1].y);
-    renderer_->PushTriangle(center, p0, p1, FVec(0, 0), FVec(1, 0), FVec(1, 1));
-  }
+  DrawEllipse(center, radius, radius);
 }
 
 void Renderer::DrawRectOutline(FVec2 top_left, FVec2 bottom_right,
@@ -1402,10 +1382,8 @@ void Renderer::DrawRectOutline(FVec2 top_left, FVec2 bottom_right,
       corner.y = center.y + dx * s + dy * c;
     }
   }
-  renderer_->BeginLine();
   FVec2 loop[5] = {corners[0], corners[1], corners[2], corners[3], corners[0]};
   renderer_->PushLinePoints(Slice<FVec2>(loop, 5));
-  renderer_->FinishLine();
 }
 
 void Renderer::DrawCircleOutline(FVec2 center, float radius) {
@@ -1416,28 +1394,53 @@ void Renderer::DrawCircleOutline(FVec2 center, float radius) {
     points[i] = FVec(center.x + radius * kCircle64.v[i].x,
                      center.y + radius * kCircle64.v[i].y);
   }
-  renderer_->BeginLine();
   renderer_->PushLinePoints(Slice<FVec2>(points, kSegments + 1));
-  renderer_->FinishLine();
 }
 
 void Renderer::DrawTriangleOutline(FVec2 p1, FVec2 p2, FVec2 p3) {
   ClearTextureDedup();
   FVec2 loop[4] = {p1, p2, p3, p1};
-  renderer_->BeginLine();
   renderer_->PushLinePoints(Slice<FVec2>(loop, 4));
-  renderer_->FinishLine();
 }
 
 void Renderer::DrawEllipse(FVec2 center, float rx, float ry) {
+  DrawRadialGradient(center, rx, ry, color_);
+}
+
+void Renderer::DrawGradientRect(FVec2 start, FVec2 end, Color bottom) {
   ClearTextureDedup();
-  for (size_t i = 0; i < 64; ++i) {
-    const FVec2 p0(center.x + rx * kCircle64.v[i].x,
-                   center.y + ry * kCircle64.v[i].y);
-    const FVec2 p1(center.x + rx * kCircle64.v[i + 1].x,
-                   center.y + ry * kCircle64.v[i + 1].y);
-    renderer_->PushTriangle(center, p0, p1, FVec(0, 0), FVec(1, 0), FVec(1, 1));
+  const auto right = FVec(end.x, start.y);
+  const auto left = FVec(start.x, end.y);
+  renderer_->PushTriangle(left, start, right, FVec(0, 1), FVec(0, 0),
+                          FVec(1, 0), bottom);
+  renderer_->SetActiveColor(bottom);
+  renderer_->PushTriangle(right, end, left, FVec(1, 0), FVec(1, 1), FVec(0, 1),
+                          color_);
+  renderer_->SetActiveColor(color_);
+}
+
+void Renderer::DrawRadialGradient(FVec2 center, float rx, float ry, Color rim) {
+  ClearTextureDedup();
+  // Bound the deviation from the arc to ~0.16 logical pixels up to
+  // radius 128. Large shapes retain the original 64 segments.
+  const auto& m = transform_stack_.back();
+  const float radius = std::max(std::abs(rx), std::abs(ry)) *
+                       std::max(std::abs(m.val(0, 0)) + std::abs(m.val(0, 1)),
+                                std::abs(m.val(1, 0)) + std::abs(m.val(1, 1)));
+  const int step = radius <= 2 ? 8 : radius <= 8 ? 4 : radius <= 32 ? 2 : 1;
+  const Color inner = color_;
+  const bool gradient = rim.r != inner.r || rim.g != inner.g ||
+                        rim.b != inner.b || rim.a != inner.a;
+  if (gradient) renderer_->SetActiveColor(rim);
+  FVec2 prev(center.x + rx, center.y);
+  for (int i = step; i <= 64; i += step) {
+    const FVec2 next(center.x + rx * kCircle64.v[i].x,
+                     center.y + ry * kCircle64.v[i].y);
+    renderer_->PushTriangle(center, prev, next, FVec(0, 0), FVec(1, 0),
+                            FVec(1, 1), inner);
+    prev = next;
   }
+  if (gradient) renderer_->SetActiveColor(inner);
 }
 
 void Renderer::DrawEllipseOutline(FVec2 center, float rx, float ry) {
@@ -1448,9 +1451,7 @@ void Renderer::DrawEllipseOutline(FVec2 center, float rx, float ry) {
     points[i] = FVec(center.x + rx * kCircle64.v[i].x,
                      center.y + ry * kCircle64.v[i].y);
   }
-  renderer_->BeginLine();
   renderer_->PushLinePoints(Slice<FVec2>(points, kSegments + 1));
-  renderer_->FinishLine();
 }
 
 void Renderer::DrawRoundedRect(FVec2 top_left, FVec2 bottom_right,
@@ -1533,9 +1534,7 @@ void Renderer::DrawRoundedRectOutline(FVec2 top_left, FVec2 bottom_right,
   }
   // Close the loop back to the first point.
   points[idx++] = points[0];
-  renderer_->BeginLine();
   renderer_->PushLinePoints(Slice<FVec2>(points, idx));
-  renderer_->FinishLine();
 }
 
 // Generate individual SDF bitmaps for each glyph and prepare packing rects.
@@ -1766,207 +1765,99 @@ void Renderer::DrawString(std::string_view font_name, uint32_t size,
     LOG("Could not find ", font_name, " in fonts");
     return;
   }
-  CHECK(info != nullptr, "No texture found for ", font_name, " size ", size);
-  const uint32_t prev_shader = renderer_->GetCurrentShaderHandle();
-  renderer_->SetShaderProgram("sdf");
-  const FVec4 oc = outline_color_.ToFloat();
-  renderer_->SetSDFOutline(oc.x, oc.y, oc.z, oc.w, outline_thickness_);
-  SetTextureDedup(info->texture);
-  const Color color = color_;
-  FVec2 p = position;
-  const float pixel_scale = size / info->pixel_height;
-  // Shift baseline down by the ascent so the y parameter refers to the top of
-  // the text line rather than the baseline.
-  p.y += info->ascent * info->scale * pixel_scale;
-  auto handle_char = [&](size_t i, char c) {
-    const SDFGlyph& g = info->glyphs[static_cast<unsigned char>(c)];
-    if (g.width == 0 || g.height == 0) {
-      // Space or unprintable — advance only.
-      p.x += g.advance * pixel_scale;
-      if ((i + 1) < str.size()) {
-        p.x +=
-            pixel_scale * info->scale *
-            stbtt_GetCodepointKernAdvance(&info->font_info, str[i], str[i + 1]);
+  DrawLayout(*info, size / info->pixel_height, str, position, 0,
+             TextAlign::kLeft, nullptr, 0);
+}
+
+template <typename Visit>
+void Renderer::LayoutSpan(const FontInfo& font, float scale,
+                          std::string_view text, TextPen& pen, Visit visit) {
+  for (size_t i = 0; i < text.size();) {
+    const size_t start = i;
+    int cp = static_cast<unsigned char>(text[i++]);
+    if (cp == '\033') {
+      const auto end = text.find('m', i);
+      if (end == std::string_view::npos) break;
+      i = end + 1;
+      visit(start, nullptr, pen.x);
+      continue;
+    }
+    if (cp == '\r') continue;
+    const int repeat = cp == '\t' ? 4 : 1;
+    if (cp == '\t') cp = ' ';
+    if (cp < kFirstChar || cp > kLastChar) {
+      // The atlas is printable ASCII. Consume one UTF-8 sequence per
+      // replacement glyph, including for byte buffers with malformed input.
+      int extra = cp >= 0xf0 && cp <= 0xf4  ? 3
+                  : cp >= 0xe0 && cp < 0xf0 ? 2
+                  : cp >= 0xc2 && cp < 0xe0 ? 1
+                                            : 0;
+      while (extra-- > 0 && i < text.size() && (text[i] & 0xc0) == 0x80) ++i;
+      cp = '?';
+    }
+    const auto& glyph = font.glyphs[cp];
+    for (int j = 0; j < repeat; ++j) {
+      if (pen.previous) {
+        pen.x += text_spacing_ + scale * font.scale *
+                                     stbtt_GetCodepointKernAdvance(
+                                         &font.font_info, pen.previous, cp);
       }
-      return;
+      if (glyph.width > 0 && glyph.height > 0) visit(start, &glyph, pen.x);
+      pen.x += scale * glyph.advance;
+      pen.previous = cp;
     }
-    const float x0 = p.x + g.x_offset * pixel_scale;
-    const float y0 = p.y + g.y_offset * pixel_scale;
-    const float x1 = x0 + g.width * pixel_scale;
-    const float y1 = y0 + g.height * pixel_scale;
-    renderer_->PushQuad(FVec(x0, y0), FVec(x1, y1), FVec(g.s0, g.t0),
-                        FVec(g.s1, g.t1), FVec(0, 0),
-                        /*angle=*/0);
-    p.x += g.advance * pixel_scale;
-    if ((i + 1) < str.size()) {
-      p.x +=
-          pixel_scale * info->scale *
-          stbtt_GetCodepointKernAdvance(&info->font_info, str[i], str[i + 1]);
-    }
-  };
-  for (size_t i = 0; i < str.size();) {
-    const char c = str[i];
-    if (c == '\033') {
-      size_t st = i + 1, en = i;
-      while (en < str.size() && str[en] != 'm') en++;
-      if (en >= str.size()) break;
-      renderer_->SetActiveColor(ParseColor(str.substr(st, en - st)));
-      i = en + 1;
-      continue;
-    }
-    if (c == '\t') {
-      for (int j = 0; j < 3; ++j) handle_char(str.size(), ' ');
-      handle_char(i, ' ');
-      i++;
-      continue;
-    }
-    if (c == '\n') {
-      p.x = position.x;
-      p.y += pixel_scale * info->scale *
-             (info->ascent - info->descent + info->line_gap);
-      i++;
-      continue;
-    }
-    handle_char(i, c);
-    i++;
-  }
-  renderer_->SetActiveColor(color);
-  if (prev_shader != 0) {
-    renderer_->SetShaderByHandle(prev_shader);
-  } else {
-    renderer_->SetShaderProgram("pre_pass");
   }
 }
 
 IVec2 Renderer::TextDimensions(std::string_view font_name, uint32_t size,
                                std::string_view str) {
   FontInfo* info = nullptr;
-  if (!font_table_.Lookup(font_name, &info)) {
-    LOG("Could not find ", font_name, " in fonts");
-    return IVec2();
+  if (!font_table_.Lookup(font_name, &info)) return IVec2();
+  const float scale = size / info->pixel_height;
+  float width = 0;
+  size_t lines = 0;
+  for (;;) {
+    auto end = str.find('\n');
+    TextPen pen;
+    LayoutSpan(*info, scale, str.substr(0, end), pen, [](auto...) {});
+    width = std::max(width, pen.x);
+    ++lines;
+    if (end == std::string_view::npos) break;
+    str.remove_prefix(end + 1);
   }
-  const float pixel_scale = size / info->pixel_height;
-  const float line_height = pixel_scale * info->scale *
-                            (info->ascent - info->descent + info->line_gap);
-  float px = 0, max_x = 0;
-  float py = line_height;
-  for (size_t i = 0; i < str.size(); ++i) {
-    const char c = str[i];
-    if (c == '\033') {
-      while (i < str.size() && str[i] != 'm') i++;
-      continue;
-    }
-    if (c == '\t') {
-      px += info->glyphs[static_cast<unsigned char>(' ')].advance *
-            pixel_scale * 4;
-      continue;
-    }
-    if (c == '\n') {
-      max_x = std::max(max_x, px);
-      px = 0;
-      py += line_height;
-    } else {
-      px += info->glyphs[static_cast<unsigned char>(c)].advance * pixel_scale;
-      if ((i + 1) < str.size()) {
-        px +=
-            pixel_scale * info->scale *
-            stbtt_GetCodepointKernAdvance(&info->font_info, str[i], str[i + 1]);
-      }
-    }
-  }
-  max_x = std::max(max_x, px);
-  return IVec2(static_cast<int>(max_x), static_cast<int>(py));
+  const float height =
+      scale * info->scale * (info->ascent - info->descent + info->line_gap);
+  return IVec2(std::ceil(width), std::ceil(lines * height));
 }
 
-float Renderer::MeasureSpan(const FontInfo& info, float pixel_scale,
-                            std::string_view str) {
-  float px = 0;
-  for (size_t i = 0; i < str.size(); ++i) {
-    const char c = str[i];
-    if (c == '\033') {
-      while (i < str.size() && str[i] != 'm') i++;
-      continue;
-    }
-    px += info.glyphs[static_cast<unsigned char>(c)].advance * pixel_scale;
-    if ((i + 1) < str.size()) {
-      px += pixel_scale * info.scale *
-            stbtt_GetCodepointKernAdvance(&info.font_info, str[i], str[i + 1]);
-    }
-  }
-  return px;
-}
-
-void Renderer::WordWrapLines(const FontInfo& info, float pixel_scale,
+void Renderer::WordWrapLines(const FontInfo& info, float scale,
                              std::string_view str, float max_width,
                              FixedArray<WrappedLine>* out) {
-  size_t line_start = 0;
-  while (line_start < str.size()) {
-    // Find the end of this paragraph (next newline or end of string).
-    size_t newline_pos = str.find('\n', line_start);
-    if (newline_pos == std::string_view::npos) newline_pos = str.size();
-    std::string_view paragraph =
-        str.substr(line_start, newline_pos - line_start);
-
-    if (paragraph.empty()) {
-      out->Push(WrappedLine{paragraph, 0});
-      line_start = newline_pos + 1;
-      continue;
-    }
-
-    size_t word_start = 0;
-    size_t current_line_start = 0;
-    float current_width = 0;
-    float space_width =
-        info.glyphs[static_cast<unsigned char>(' ')].advance * pixel_scale;
-
-    while (word_start < paragraph.size()) {
-      // Skip leading spaces for measurement.
-      size_t ws_end = word_start;
-      while (ws_end < paragraph.size() && paragraph[ws_end] == ' ') ws_end++;
-
-      // Find end of word.
-      size_t word_end = ws_end;
-      while (word_end < paragraph.size() && paragraph[word_end] != ' ')
-        word_end++;
-
-      std::string_view word = paragraph.substr(ws_end, word_end - ws_end);
-      float word_width = MeasureSpan(info, pixel_scale, word);
-
-      if (current_line_start == word_start) {
-        // First word on this line: always place it even if it exceeds
-        // max_width.
-        current_width = word_width;
-        word_start = word_end;
-      } else {
-        float test_width = current_width + space_width + word_width;
-        if (test_width <= max_width) {
-          current_width = test_width;
-          word_start = word_end;
-        } else {
-          // Emit the current line (trim trailing spaces).
-          std::string_view line_text = paragraph.substr(
-              current_line_start, word_start - current_line_start);
-          // Trim trailing spaces.
-          while (!line_text.empty() && line_text.back() == ' ')
-            line_text.remove_suffix(1);
-          out->Push(WrappedLine{line_text,
-                                MeasureSpan(info, pixel_scale, line_text)});
-          current_line_start = ws_end;
-          current_width = word_width;
-          word_start = word_end;
-        }
+  for (;;) {
+    const size_t newline = str.find('\n');
+    const auto paragraph = str.substr(0, newline);
+    TextPen pen;
+    size_t start = 0, end = 0;
+    while (end < paragraph.size()) {
+      const auto word = paragraph.find_first_not_of(' ', end);
+      if (word == std::string_view::npos) break;
+      const auto next = std::min(paragraph.size(), paragraph.find(' ', word));
+      TextPen trial = pen;
+      LayoutSpan(info, scale, paragraph.substr(end, next - end), trial,
+                 [](auto...) {});
+      if (end > start && trial.x > max_width) {
+        out->Push(WrappedLine{paragraph.substr(start, end - start), pen.x});
+        start = word;
+        trial = {};
+        LayoutSpan(info, scale, paragraph.substr(word, next - word), trial,
+                   [](auto...) {});
       }
+      pen = trial;
+      end = next;
     }
-
-    // Emit the last line of this paragraph.
-    std::string_view last_line = paragraph.substr(
-        current_line_start, paragraph.size() - current_line_start);
-    while (!last_line.empty() && last_line.back() == ' ')
-      last_line.remove_suffix(1);
-    out->Push(
-        WrappedLine{last_line, MeasureSpan(info, pixel_scale, last_line)});
-
-    line_start = newline_pos + 1;
+    out->Push(WrappedLine{paragraph.substr(start, end - start), pen.x});
+    if (newline == std::string_view::npos) break;
+    str.remove_prefix(newline + 1);
   }
 }
 
@@ -1974,31 +1865,9 @@ void Renderer::DrawStringWrapped(std::string_view font_name, uint32_t size,
                                  std::string_view str, FVec2 position,
                                  float max_width, TextAlign align) {
   FontInfo* info = nullptr;
-  if (!font_table_.Lookup(font_name, &info)) {
-    LOG("Could not find ", font_name, " in fonts");
-    return;
-  }
-  const float pixel_scale = size / info->pixel_height;
-  const float line_height = pixel_scale * info->scale *
-                            (info->ascent - info->descent + info->line_gap);
-
-  // Upper bound on lines: each character could be a newline producing a line.
-  size_t max_lines = str.size() + 2;
-  ArenaAllocator scratch(allocator_, max_lines * sizeof(WrappedLine) + 256);
-  FixedArray<WrappedLine> lines(max_lines, &scratch);
-  WordWrapLines(*info, pixel_scale, str, max_width, &lines);
-
-  FVec2 p = position;
-  for (size_t i = 0; i < lines.size(); ++i) {
-    float x_offset = 0;
-    if (align == TextAlign::kCenter) {
-      x_offset = std::max(0.0f, (max_width - lines[i].width) * 0.5f);
-    } else if (align == TextAlign::kRight) {
-      x_offset = std::max(0.0f, max_width - lines[i].width);
-    }
-    DrawString(font_name, size, lines[i].text, FVec(p.x + x_offset, p.y));
-    p.y += line_height;
-  }
+  if (!font_table_.Lookup(font_name, &info)) return;
+  DrawLayout(*info, size / info->pixel_height, str, position, max_width, align,
+             nullptr, 0);
 }
 
 int Renderer::TextWrappedHeight(std::string_view font_name, uint32_t size,
@@ -2017,7 +1886,7 @@ int Renderer::TextWrappedHeight(std::string_view font_name, uint32_t size,
   FixedArray<WrappedLine> lines(max_lines, &scratch);
   WordWrapLines(*info, pixel_scale, str, max_width, &lines);
 
-  return static_cast<int>(lines.size() * line_height);
+  return static_cast<int>(std::ceil(lines.size() * line_height));
 }
 
 void Renderer::SetTextOutline(Color color, float thickness) {
@@ -2039,10 +1908,6 @@ void Renderer::DrawStringColored(std::string_view font_name, uint32_t size,
     LOG("Could not find ", font_name, " in fonts");
     return;
   }
-  const float pixel_scale = size / info->pixel_height;
-  const float line_height = pixel_scale * info->scale *
-                            (info->ascent - info->descent + info->line_gap);
-
   // Concatenate all segment text to compute total length.
   size_t total_len = 0;
   for (size_t i = 0; i < num_segments; ++i) {
@@ -2051,9 +1916,7 @@ void Renderer::DrawStringColored(std::string_view font_name, uint32_t size,
   if (total_len == 0) return;
 
   // Build concatenated string in scratch memory.
-  ArenaAllocator scratch(
-      allocator_,
-      total_len + 1 + (total_len / 2 + 2) * sizeof(WrappedLine) + 256);
+  ArenaAllocator scratch(allocator_, total_len + 256);
   auto* concat_buf =
       reinterpret_cast<char*>(scratch.Alloc(total_len, /*align=*/1));
   size_t offset = 0;
@@ -2064,132 +1927,103 @@ void Renderer::DrawStringColored(std::string_view font_name, uint32_t size,
   }
   std::string_view concat(concat_buf, total_len);
 
-  // Set up SDF shader and outline.
+  DrawLayout(*info, size / info->pixel_height, concat, position, max_width,
+             align, segments, num_segments);
+}
+
+void Renderer::DrawLayout(const FontInfo& font, float scale,
+                          std::string_view text, FVec2 position,
+                          float max_width, TextAlign align,
+                          const ColoredSegment* segments, size_t count) {
   const uint32_t prev_shader = renderer_->GetCurrentShaderHandle();
   renderer_->SetShaderProgram("sdf");
-  const FVec4 oc = outline_color_.ToFloat();
-  renderer_->SetSDFOutline(oc.x, oc.y, oc.z, oc.w, outline_thickness_);
-  SetTextureDedup(info->texture);
-  const Color saved_color = color_;
+  SetTextureDedup(font.texture);
+  const float line_height =
+      scale * font.scale * (font.ascent - font.descent + font.line_gap);
 
-  if (max_width <= 0) {
-    // No wrapping: render as a single line with color tracking.
-    FVec2 p = position;
-    p.y += info->ascent * info->scale * pixel_scale;
-    size_t seg_idx = 0;
-    size_t seg_offset = 0;
-    renderer_->SetActiveColor(segments[0].color);
-    for (size_t i = 0; i < total_len; ++i) {
-      // Advance to the correct segment for this character.
-      while (seg_idx < num_segments &&
-             seg_offset >= segments[seg_idx].text.size()) {
-        seg_offset = 0;
-        seg_idx++;
-        if (seg_idx < num_segments) {
-          renderer_->SetActiveColor(segments[seg_idx].color);
-        }
+  // Submit the complete shadow first. Overlapping letters must never paint
+  // their shadows over the previous glyph's face.
+  auto draw_pass = [&](bool shadow, const auto& visit_lines) {
+    renderer_->SetSDFStyle(shadow ? Color::Zero() : outline_color_,
+                           shadow ? 0.f : outline_thickness_, text_weight_,
+                           shadow ? 0.f : text_bevel_);
+    const auto start = shadow ? position + shadow_offset_ : position;
+    float baseline = start.y + font.ascent * font.scale * scale;
+    size_t segment = 0, segment_end = 0;
+    Color face = color_;
+    bool changed_color = false;
+    auto set_face = [&](Color color) {
+      face = shadow ? shadow_color_ : color;
+      if (shadow) face.a = static_cast<uint8_t>((face.a * color.a + 127) / 255);
+      renderer_->SetActiveColor(face);
+      changed_color = true;
+    };
+    if (shadow) set_face(color_);
+    visit_lines([&](std::string_view line, float indent) {
+      TextPen pen;
+      LayoutSpan(
+          font, scale, line, pen, [&](size_t i, const SDFGlyph* g, float x) {
+            const size_t offset = (line.data() - text.data()) + i;
+            while (segment < count && offset >= segment_end) {
+              set_face(segments[segment].color);
+              segment_end += segments[segment++].text.size();
+            }
+            if (!g) {
+              set_face(
+                  ParseColor(line.substr(i + 1, line.find('m', i) - i - 1)));
+              return;
+            }
+            const auto pos = FVec(start.x + indent + x + g->x_offset * scale,
+                                  baseline + g->y_offset * scale);
+            auto bottom = face;
+            if (!shadow && text_gradient_.a) {
+              // Blend towards the gradient stop without changing segment alpha.
+              const int strength = text_gradient_.a;
+              const auto mix = [strength](uint8_t from, uint8_t to) {
+                return static_cast<uint8_t>(from +
+                                            (to - from) * strength / 255);
+              };
+              bottom.r = mix(face.r, text_gradient_.r);
+              bottom.g = mix(face.g, text_gradient_.g);
+              bottom.b = mix(face.b, text_gradient_.b);
+            }
+            renderer_->PushQuad(
+                pos, pos + FVec(g->width * scale, g->height * scale),
+                FVec(g->s0, g->t0), FVec(g->s1, g->t1), FVec(0, 0), 0, bottom);
+          });
+      baseline += line_height;
+    });
+    if (changed_color) renderer_->SetActiveColor(color_);
+  };
+  auto paint = [&](const auto& visit_lines) {
+    if (shadow_color_.a) draw_pass(true, visit_lines);
+    draw_pass(false, visit_lines);
+  };
+  if (max_width > 0) {
+    const size_t capacity = text.size() + 1;
+    ArenaAllocator scratch(allocator_, capacity * sizeof(WrappedLine) + 256);
+    FixedArray<WrappedLine> lines(capacity, &scratch);
+    WordWrapLines(font, scale, text, max_width, &lines);
+    paint([&](const auto& draw_line) {
+      for (size_t i = 0; i < lines.size(); ++i) {
+        const float extra = std::max(0.f, max_width - lines[i].width);
+        const float offset = align == TextAlign::kCenter  ? extra * 0.5f
+                             : align == TextAlign::kRight ? extra
+                                                          : 0;
+        draw_line(lines[i].text, offset);
       }
-      const char c = concat[i];
-      if (c == '\n') {
-        p.x = position.x;
-        p.y += line_height;
-        seg_offset++;
-        continue;
-      }
-      const SDFGlyph& g = info->glyphs[static_cast<unsigned char>(c)];
-      if (g.width > 0 && g.height > 0) {
-        const float x0 = p.x + g.x_offset * pixel_scale;
-        const float y0 = p.y + g.y_offset * pixel_scale;
-        const float x1 = x0 + g.width * pixel_scale;
-        const float y1 = y0 + g.height * pixel_scale;
-        renderer_->PushQuad(FVec(x0, y0), FVec(x1, y1), FVec(g.s0, g.t0),
-                            FVec(g.s1, g.t1), FVec(0, 0), /*angle=*/0);
-      }
-      p.x += g.advance * pixel_scale;
-      if ((i + 1) < total_len) {
-        p.x += pixel_scale * info->scale *
-               stbtt_GetCodepointKernAdvance(&info->font_info, concat[i],
-                                             concat[i + 1]);
-      }
-      seg_offset++;
-    }
+    });
   } else {
-    // Word-wrap the concatenated text, then render lines with color tracking.
-    size_t max_lines = total_len + 2;
-    FixedArray<WrappedLine> lines(max_lines, &scratch);
-    WordWrapLines(*info, pixel_scale, concat, max_width, &lines);
-
-    FVec2 p = position;
-    // Global character index tracks position into the concatenated string,
-    // which in turn maps to the correct color segment.
-    size_t global_char = 0;
-    size_t seg_idx = 0;
-    size_t seg_offset = 0;
-
-    for (size_t li = 0; li < lines.size(); ++li) {
-      const WrappedLine& line = lines[li];
-      float x_offset = 0;
-      if (align == TextAlign::kCenter) {
-        x_offset = std::max(0.0f, (max_width - line.width) * 0.5f);
-      } else if (align == TextAlign::kRight) {
-        x_offset = std::max(0.0f, max_width - line.width);
+    paint([&](const auto& draw_line) {
+      auto rest = text;
+      for (;;) {
+        const auto end = rest.find('\n');
+        draw_line(rest.substr(0, end), 0);
+        if (end == std::string_view::npos) break;
+        rest.remove_prefix(end + 1);
       }
-
-      // The line text is a view into the concatenated buffer.
-      // Compute the character offset of this line in the concatenated string.
-      size_t line_start = static_cast<size_t>(line.text.data() - concat_buf);
-
-      // Advance global_char past any whitespace/newlines between lines.
-      // The wrapping may skip trailing spaces and newlines.
-      while (global_char < line_start) {
-        // Advance segment tracking past skipped characters.
-        while (seg_idx < num_segments &&
-               seg_offset >= segments[seg_idx].text.size()) {
-          seg_offset = 0;
-          seg_idx++;
-        }
-        global_char++;
-        seg_offset++;
-      }
-
-      FVec2 lp = FVec(p.x + x_offset, p.y);
-      lp.y += info->ascent * info->scale * pixel_scale;
-
-      for (size_t ci = 0; ci < line.text.size(); ++ci) {
-        // Advance to the correct segment.
-        while (seg_idx < num_segments &&
-               seg_offset >= segments[seg_idx].text.size()) {
-          seg_offset = 0;
-          seg_idx++;
-        }
-        if (seg_idx < num_segments) {
-          renderer_->SetActiveColor(segments[seg_idx].color);
-        }
-
-        const char c = line.text[ci];
-        const SDFGlyph& g = info->glyphs[static_cast<unsigned char>(c)];
-        if (g.width > 0 && g.height > 0) {
-          const float x0 = lp.x + g.x_offset * pixel_scale;
-          const float y0 = lp.y + g.y_offset * pixel_scale;
-          const float x1 = x0 + g.width * pixel_scale;
-          const float y1 = y0 + g.height * pixel_scale;
-          renderer_->PushQuad(FVec(x0, y0), FVec(x1, y1), FVec(g.s0, g.t0),
-                              FVec(g.s1, g.t1), FVec(0, 0), /*angle=*/0);
-        }
-        lp.x += g.advance * pixel_scale;
-        if ((ci + 1) < line.text.size()) {
-          lp.x += pixel_scale * info->scale *
-                  stbtt_GetCodepointKernAdvance(&info->font_info, line.text[ci],
-                                                line.text[ci + 1]);
-        }
-        global_char++;
-        seg_offset++;
-      }
-      p.y += line_height;
-    }
+    });
   }
-
-  renderer_->SetActiveColor(saved_color);
   if (prev_shader != 0) {
     renderer_->SetShaderByHandle(prev_shader);
   } else {

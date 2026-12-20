@@ -33,6 +33,9 @@ namespace {
 #endif
 
 void SdlCrash(const char* message) {
+  if (!SDL_WasInit(SDL_INIT_VIDEO) || !SDL_IsMainThread()) {
+    std::_Exit(EXIT_FAILURE);
+  }
   SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Unrecoverable error", message,
                            /*window=*/nullptr);
   _INTERNAL_GAME_TRAP();
@@ -118,8 +121,7 @@ SDL_Window* CreateWindow(const GameConfig& config) {
 
     SDL_DisplayID display = SDL_GetPrimaryDisplay();
     const SDL_DisplayMode* display_mode = SDL_GetCurrentDisplayMode(display);
-    CHECK(display_mode != nullptr, "Could not get display mode ",
-          SDL_GetError());
+    if (!display_mode) return nullptr;
 
     const int screen_width = display_mode->w;
     const int screen_height = display_mode->h;
@@ -137,11 +139,8 @@ SDL_Window* CreateWindow(const GameConfig& config) {
   } else {
     window = SDL_CreateWindow(config.window_title, config.window_width,
                               config.window_height, flags);
-    CHECK(window != nullptr, "Could not initialize window: ", SDL_GetError());
   }
 
-  CHECK(window != nullptr, "Could not create ", config.window_width, "x",
-        config.window_height, " window: ", SDL_GetError());
   return window;
 }
 
@@ -155,7 +154,7 @@ SDL_GLContext CreateOpenglContext(const GameConfig& config,
   CHECK(SDL_GL_SetAttribute(SDL_GL_ACCELERATED_VISUAL, 1),
         " failed to set accelerated visual: ", SDL_GetError());
   auto context = SDL_GL_CreateContext(window);
-  CHECK(context != nullptr, "Could not load OpenGL context: ", SDL_GetError());
+  if (!context) return nullptr;
 #ifdef GAME_WEB
   // Emscripten links the GLES3 entry points directly; there is no loader.
   // The browser paces frames via requestAnimationFrame, so a failed swap
@@ -168,7 +167,9 @@ SDL_GLContext CreateOpenglContext(const GameConfig& config,
           return (void*)SDL_GL_GetProcAddress(name);
         }),
         "Could not load GLAD");
-  if (config.vsync_mode != 0) {
+  if (config.vsync_mode == 0) {
+    SDL_GL_SetSwapInterval(0);
+  } else {
     CHECK(SDL_GL_SetSwapInterval(config.vsync_mode),
           "Could not set up VSync to mode ", config.vsync_mode, ": ",
           SDL_GetError());
@@ -199,10 +200,9 @@ void InitializeLogging() {
   SetCrashHandler(SdlCrash);
 }
 
-SdlContext InitializeSdl(const GameConfig& config,
-                         SDL_AudioStreamCallback audio_cb,
-                         void* audio_cb_userdata) {
-  SdlContext ctx;
+bool InitializeSdl(const GameConfig& config, SDL_AudioStreamCallback audio_cb,
+                   void* audio_cb_userdata, SdlContext* out) {
+  auto& ctx = *out;
   SDL_SetAppMetadata(config.app_name[0] != '\0' ? config.app_name : "game",
                      GAME_VERSION_STR,
                      config.org_name[0] != '\0' ? config.org_name : nullptr);
@@ -212,26 +212,28 @@ SdlContext InitializeSdl(const GameConfig& config,
   // breaks under ASan.
   SDL_SetHint(SDL_HINT_VIDEO_FORCE_EGL, "1");
 #endif
-  CHECK(SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_EVENTS),
-        "Could not initialize SDL: ", SDL_GetError());
+  if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_EVENTS)) {
+    return false;
+  }
+  LOG("SDL video driver: ", SDL_GetCurrentVideoDriver());
   if (config.enable_joystick) {
-    CHECK(SDL_InitSubSystem(SDL_INIT_JOYSTICK | SDL_INIT_GAMEPAD),
-          "Could not initialize SDL joysticks: ", SDL_GetError());
+    if (!SDL_InitSubSystem(SDL_INIT_JOYSTICK | SDL_INIT_GAMEPAD)) return false;
     SDL_SetJoystickEventsEnabled(true);
     SDL_SetGamepadEventsEnabled(true);
   }
   SDL_HideCursor();
 
   ctx.window = CreateWindow(config);
+  if (!ctx.window) return false;
   ctx.gl_context = CreateOpenglContext(config, ctx.window);
+  if (!ctx.gl_context) return false;
 
   SDL_AudioSpec spec = {SDL_AUDIO_F32, kAudioChannels, kAudioSampleRate};
   ctx.audio_stream = SDL_OpenAudioDeviceStream(
       SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, audio_cb, audio_cb_userdata);
-  CHECK(ctx.audio_stream != nullptr,
-        "Could not open audio stream: ", SDL_GetError());
+  if (!ctx.audio_stream) return false;
   ctx.audio_device = SDL_GetAudioStreamDevice(ctx.audio_stream);
-  return ctx;
+  return true;
 }
 
 void ShutdownSdl(SdlContext* ctx) {
@@ -281,7 +283,7 @@ void PrintSystemInformation() {
 }
 
 IVec2 GetWindowViewport(SDL_Window* window) {
-  IVec2 result;
+  IVec2 result = IVec2::Zero();
   SDL_GetWindowSizeInPixels(window, &result.x, &result.y);
   return result;
 }

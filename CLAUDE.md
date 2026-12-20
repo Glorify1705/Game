@@ -7,7 +7,7 @@ defer to Google C++ Style with the Zig-flavored modifications described there
 ## Project Overview
 
 This is a 2D game engine written in C++17. Games are scripted in Lua 5.1 (with
-optional Fennel). The engine handles graphics (SDL2 + OpenGL), audio (QOA
+optional Fennel). The engine handles graphics (SDL3 + OpenGL), audio (QOA
 streaming), physics (Box2D), collision detection, input, and asset management.
 A CLI tool (`game`) drives the workflow: `game init`, `game run` (with
 hot-reload), `game package` (desktop, or `--target web` for
@@ -28,8 +28,7 @@ game-tidy           # Run clang-tidy
 game-clean          # Clean build artifacts
 ```
 
-There is also a `Makefile` that delegates to these commands (`make all`,
-`make test`, `make run`, etc.).
+See [AGENTS.md](AGENTS.md) for automated gameplay checks.
 
 The build directory is `build/`. Engine code is compiled with
 `-fno-exceptions -fno-rtti -Werror`.
@@ -42,7 +41,7 @@ libraries/           Vendored third-party libraries (Box2D, Lua, mimalloc,
                      PhysFS, SQLite3, stb_*, pugixml, glad, GoogleTest, etc.)
 games/               Example game projects (space-garbage, platformer, flappybird)
 assets/              Test programs (Lua/Fennel), sprites, shaders, audio
-tests/               GoogleTest test suite (272 tests, 14 files)
+tests/               GoogleTest and CLI integration tests
 design/              Design documents and architecture notes
 scripts/             Build and development helper scripts
 cmake/               CMake toolchain files (MinGW, osxcross)
@@ -90,7 +89,7 @@ All engine code lives under `src/` in namespace `G`. Major subsystems:
 - **Anonymous namespaces** for file-local functions (not `static`).
 - **No banner comments** (`// --- Section ---`). Use the code structure itself.
 - **Comment all public API**: every public class, struct, method, and enum
-  member must have a one-line `//` comment. See `CODESTYLE.md` for details.
+  member must have a one-line `//` comment. See `CPPCODESTYLE.md` for details.
 - Use **parameter comments** for non-obvious literals:
   `Init(/*table_size=*/1024)`.
 - **String buffers**: use named aliases (`CmdBuffer`, `PathBuffer`,
@@ -145,7 +144,7 @@ the output in `chrome://tracing` or [Perfetto](https://ui.perfetto.dev/).
 
 ## Tests
 
-Tests live in `tests/test.cc` using GoogleTest. They always compile with
+C++ tests live in `tests/test_*.cc` and use GoogleTest. They always compile with
 AddressSanitizer and UBSanitizer. Run with `game-test`.
 
 ## Lua Integration

@@ -31,7 +31,7 @@ Rebinding replaces bindings in place and resets state (hot-reload safe).
 
 The `Touch` subsystem (`src/input.h`) tracks up to 10 fingers from SDL
 finger events, reporting positions in viewport coordinates via the shared
-`MapWindowToViewport` letterbox helper. Released fingers stay observable
+`ViewportMapping::ToGame` letterbox helper. Released fingers stay observable
 for exactly one frame; `FINGER_CANCELED` counts as a release. Lua:
 `G.input.touches()/touch_count()/is_touch_down/pressed/released`, with
 `G.test.touch_down/move/up` for synthetic injection. SDL's default

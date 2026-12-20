@@ -39,7 +39,7 @@ and package it for distribution.
   via inotify, spritesheet support (JSON and XML), single-file packaging
 - **Scripting** --- Lua 5.1 with optional Fennel, LuaLS type stubs for IDE
   autocomplete, debug UI with ImGui overlay (Tab key)
-- **Tooling** --- CLI workflow (`game init/run/package/stubs`),
+- **Tooling** --- CLI workflow (`game init/check/run/simulate/api/package/stubs`),
   clang-tidy/clang-format, AddressSanitizer + UBSanitizer, Chrome Tracing
   profiler, CPU sampling via samply
 
@@ -135,13 +135,66 @@ function Game:on_receive(peer_id, data, channel)    end
 
 ## CLI reference
 
-### `game init [directory]`
+### `game init [directory] [--template name]`
 
-Create a new project with scaffold files. Uses the current directory if none
-is specified. Fails if `conf.json` already exists.
+Create a Lua project in the given directory or the current directory.
+Existing source and configuration files are preserved. Running `game init`
+again refreshes `definitions/game.lua`.
 
-Options: `--fennel` scaffolds with `.fnl` files and includes the Fennel
-compiler.
+Run `game init --list-templates` to see the embedded starters. Use a fresh
+directory to select a game. Repeating `init` preserves an existing `game.lua`.
+
+| Template | Game | Controls |
+|---|---|---|
+| `blank` (default) | Hello World | Q or Escape to exit |
+| `arena` | Orbit Watch, survive waves of drones | WASD to move, mouse to aim, click or Space to fire |
+| `platformer` | Star Steps, climb four platforms and collect three stars | A/D to move, Space to jump |
+| `arcade` | Gem Rain, catch gems and avoid mines | A/D to move |
+
+The three playable starters use built-in graphics and the debug font.
+Press R to restart or Escape to quit. Tune the constants at the top of
+`game.lua`, edit the shared drawing and input helpers in `kit.lua`, and
+keep the included `test_inputs` scenario in sync with your mechanics.
+New games open at 800×600 and resize by default. The playable starters
+center and scale an 800×600 playfield, extend the background to fill the
+window and anchor the HUD to its edges. Draw gameplay between
+`K.begin_world()` and `K.end_world()`. Use `K.world_point(G.input.mouse_position())`
+for aiming and `K.window_point(x, y)` for synthetic mouse input.
+Set `"resizable": false` in `conf.json` for a fixed window.
+
+```sh
+game init my-arena --template arena
+game check my-arena
+game run my-arena
+game run my-arena --headless --test --frames 180 --seed 42 --capture 1,40,60
+```
+
+### `game check [directory] [--json]`
+
+Run this after editing a project and before launching it. The checker
+compiles Lua source without executing it or opening a window. It reads
+loose scripts at the project root and scripts inside ZIP archives. Editor
+definitions under `definitions/` stay out of the scan.
+
+```sh
+game check my-arena
+game check my-arena --json
+```
+
+The checker reports configuration and Lua syntax errors, missing entry
+files, and missing callbacks on simple returned game tables. It checks
+recognizable engine calls against the API catalog, including argument
+counts and literal input bindings. It also looks up literal module names,
+sprites, images, fonts, sounds, tilemaps and fragment shaders.
+
+Exit status is 0 on success and 1 on errors. With `--json`, stdout contains
+`ok`, `scripts` (Lua files checked), `errors` (count) and a `diagnostics`
+array. Each diagnostic includes `file`, `line`, `code` and `message`.
+Use `game api` to look up a flagged call.
+
+Static checks can miss dynamic calls, computed paths and callbacks installed
+at runtime. Fennel source, argument types and asset contents still need
+runtime testing. Follow up with `game run --headless --test` to verify behavior.
 
 ### `game run [directory] [flags] [-- game-args...]`
 
@@ -151,13 +204,221 @@ Run a project in development mode.
 |------|-------------|
 | `--no-hotreload` | Disable file watching and hot-reload |
 | `--clean` | Delete cached database and repack all assets |
-| `--test` | Run in test mode (enables `G.test` API) |
+| `--test` | Run the game's `test_inputs` coroutine |
+| `--scenario NAME` | Run `Game.scenarios[NAME]` with synthetic input and write a report. Implies `--test` |
+| `--set NAME=VALUE` | Override a parameter read by `G.system.param`. Repeat for distinct names |
+| `--frames N` | Run exactly N ticks, or set a deadline for a test |
+| `--seed N` | Seed Lua `math.random` and each implicit `G.random.non_deterministic()` stream |
+| `--capture 1,60,120` | Write PNGs after the specified frames in increasing order |
+| `-o DIR`, `--output DIR` | Write captures and `results.json` in DIR (default `artifacts/`) |
+| `--no-vsync` | Disable vsync and skip wall-clock pacing in automated runs |
+| `--headless` | Use SDL offscreen OpenGL and dummy audio, implies `--no-vsync` |
 | `--` | Everything after this is forwarded to `G.system.cli_arguments()` |
 
 Asset metadata is cached in `~/.cache/game/<project-hash>/assets.sqlite3`;
 asset contents live next to it in `blobs/`, as content-addressed files named
 by hash. `game package` bundles the same blobs into an `assets.zip` next to
 the binary.
+
+#### Automated playback
+
+From the repo root, exercise the platformer's jump and landing, then inspect
+the four PNGs and the JSON summary in `artifacts/`.
+
+```sh
+build/game run games/platformer --headless --test --seed 42 \
+  --frames 120 --capture 1,45,60,120
+```
+
+The SDL offscreen driver needs a working OpenGL context. On Linux, Mesa
+software rendering works without a display server. Omit `--headless` to
+watch the same test in a window. To preview a project without writing a test,
+use `game run . --headless --capture 1,60`. The final capture sets the
+frame count in this case. Frame 1 follows the first update and draw.
+
+Automated runs use one 1/60-second simulation tick per frame, skip live input
+and file watching, and use a fresh in-memory `G.save` database. The seed
+accepts 0 through 4294967295. Explicit RNG seeds remain under game control.
+External data, real clocks and networking can still affect a replay.
+
+A test may finish early. It fails if a requested capture is missing. After
+the final tick the coroutine can assert the resulting state before returning.
+The frame limit cannot interrupt a blocking Lua callback. Use a process
+timeout in CI. Plain `--test` writes no report unless you request output,
+headless execution, a frame limit or captures.
+
+| Exit | Meaning |
+|---|---|
+| 0 | All requested work completed |
+| 1 | Invalid arguments, script or assertion failure, early quit, or output error |
+| 2 | Missing `test_inputs` or requested scenario |
+| 3 | Test exceeded its frame budget |
+| 4 | Fatal engine check during automated execution |
+
+Read the exit status first. Startup failures may occur before the report
+is written. Use a fresh output directory for each run to avoid stale files.
+Long value flags accept both `--seed 42` and `--seed=42`. Unknown flags are
+errors. You can repeat `--set` and, in simulations, `--sweep`. Everything after `game run ... --`
+reaches Lua unchanged.
+
+#### Tuning gameplay without editing files
+
+Read a parameter where the game normally defines a constant. Its fallback
+sets both the default and the expected Lua type.
+
+```lua
+local speed = G.system.param("enemy_speed", 58)
+local friendly_fire = G.system.param("friendly_fire", false)
+local mode = G.system.param("mode", "normal")
+assert(speed > 0, "enemy_speed must be positive")
+```
+
+```sh
+game run my-game --set enemy_speed=72.5 --set friendly_fire=true --set 'mode="hard"'
+```
+
+Both `run` and `simulate` accept finite JSON numbers, booleans and strings.
+Keep the JSON double quotes around string values. Names are case-sensitive
+ASCII identifiers beginning with a letter or underscore. Duplicate names
+and invalid values are rejected before launch. Lua checks the type on read.
+An override the game never reads makes an otherwise successful run fail
+at shutdown. Read parameters at module load or in `init` so every scenario
+uses them.
+
+The playable templates expose these positive numeric parameters.
+
+| Template | Parameters |
+|---|---|
+| All three | `player_speed` |
+| Arena | `enemy_speed`, `bullet_speed`, `cooldown`, `start_hp` (integer) |
+| Arcade | `fall_speed`, `spawn_interval` (seconds) |
+| Platformer | `jump_speed`, `gravity` |
+
+Overrides last for one command. When supplied, they appear in the
+`overrides` object in `results.json` and `summary.json`. The game files and
+packaged defaults stay unchanged.
+
+#### Named scenarios and gameplay feedback
+
+The arena starter includes `combat`, `survival` and `balance`. Try the survival scenario
+to measure the damage taken while holding position and firing east.
+
+```sh
+game init my-arena --template arena
+game run my-arena --scenario survival --headless --seed 42 \
+  --frames 240 --capture 34,198,240 -o artifacts/survival
+```
+
+Open `artifacts/survival/results.json`. The `scenario` field identifies the
+run, `metrics` contains the latest score and health, and `events` lists
+drone kills and damage in recording order. Match each event's `frame` to
+the corresponding capture. A failed assertion or timeout preserves
+observations recorded up to that point.
+
+To add scenarios, put a table on the game module before returning it.
+Each function receives the initialized game as `self` and can use the
+same input helpers and assertions as `test_inputs`.
+
+```lua
+Game.scenarios = {
+    combat = Game.test_inputs,
+    move_up = function(self)
+        local start = self.y
+        G.test.key_down("w")
+        G.test.wait_frames(15)
+        G.test.key_up("w")
+        G.test.metric("distance_up", start - self.y)
+        G.test.event("released", { key = "w", y = self.y })
+        assert(self.y < start, "expected upward movement")
+    end,
+}
+```
+
+Scenario names are case-sensitive. A missing name stops the run with exit
+code 2. Using `--test` alone still selects `test_inputs`.
+
+### `game simulate [directory] --seeds LIST --frames N [options] [-- game-args...]`
+
+Run the same test across multiple seeds. Each seed starts a fresh headless
+process with its own Lua state and in-memory saves. Runs execute sequentially
+in ascending seed order and require the same offscreen GL support as
+`game run --headless`.
+
+```sh
+game simulate my-arena --scenario survival --seeds 1-20 --frames 240 \
+  --set start_hp=3 --timeout 30 -o artifacts/before
+
+# Repeat the same seeds with one extra health point.
+game simulate my-arena --scenario survival --seeds 1-20 --frames 240 \
+  --set start_hp=4 --timeout 30 --baseline artifacts/before/summary.json \
+  -o artifacts/after --json
+```
+
+- `--seeds` accepts comma-separated integers and inclusive ranges such as
+  `0,3-5,42`. Supply 1 to 10,000 distinct seeds from 0 through 4294967295.
+  Games with no randomness can produce identical results across seeds.
+- `--scenario NAME` selects a named scenario. Omitting it runs `test_inputs`.
+  Each child receives the arguments following `--`.
+- `--set NAME=VALUE` applies the same override to every seed. Comparisons
+  include `comparison.baseline_overrides` when the earlier batch used overrides.
+- `--frames N` sets the test deadline per seed. Optional `--timeout SECONDS`
+  sets a separate positive integer wall-clock limit including startup.
+  A stuck Lua callback can exceed the frame deadline indefinitely, so use
+  the wall-clock limit for unattended runs.
+- `-o DIR` or `--output DIR` selects the output directory, which defaults
+  to `artifacts/simulation`. Each batch writes `summary.json`. Each seed
+  has a fresh directory with `run.log` and, when available, `results.json`.
+  Use the `directory` field in each run to locate it.
+- `--json` also prints the summary to stdout. The command continues after
+  individual failures and exits 1 if any run failed or setup failed.
+
+The summary includes per-seed outcomes, counts, and a `pass_rate` from 0 to 1.
+Each metric has a count, minimum, mean and maximum over successful runs that
+recorded it. Failed runs retain their observations for diagnosis. A test's
+pass rate measures its assertions. To measure survival directly, record
+`G.test.metric("survived", self.hp > 0 and 1 or 0)` and let both outcomes
+finish normally.
+
+`--baseline FILE` requires a previous summary with matching scenario, seeds
+and frame limit. Write the new summary to a separate directory. The
+`comparison` object gives the change in pass rate across all seeds and the
+number of pairs that passed both times. Its metric statistics summarize
+current minus previous values for each successful pair that recorded the
+metric in both runs. Review the pair counts alongside the changes.
+
+#### Rank parameter combinations against a target
+
+Use `--sweep` for each parameter you want to vary and `--set` for values
+that should stay fixed. Choose one numeric metric with `--target`. For
+example, to aim for 70% survival in a fresh arena project, run
+
+```sh
+game simulate my-arena --scenario balance --frames 360 --seeds 1-10 \
+  --sweep 'start_hp=[2,3,4]' --sweep 'enemy_speed=[50,58]' \
+  --set cooldown=0.18 --target survived=0.7 --timeout 30 \
+  -o artifacts/balance --json
+```
+
+This runs six combinations across ten seeds for 60 playtests. The arena
+`balance` scenario varies the delay before firing by seed. It records
+`survived` as 1 or 0 after 360 frames, so a defeat contributes to the
+survival rate. The test can pass in either case.
+
+Each sweep list must be a nonempty JSON array of distinct numbers, booleans
+or strings of one type. Each parameter name may appear only once across
+`--set` and `--sweep`. The total number of seed runs is limited to 10,000.
+
+Read `sweep.json` or the JSON printed by `--json`. The first entry in
+`ranking` has the smallest absolute difference between the metric mean
+and the target. Ties follow input order, with the last list varying fastest.
+The `directory` field points to each trial's `summary.json` and per-seed
+reports. A failed seed or missing metric puts the combination in `excluded`
+and makes the command exit 1 after finishing the other trials. Missing the
+target alone is a valid result.
+
+Check promising combinations against fresh seeds before changing the
+game's defaults. For example, replay a winning combination with `--set`
+and `--seeds 11-30`.
 
 ### `game package [directory] [options]`
 
@@ -194,6 +455,27 @@ single-threaded, 512 MB fixed memory, lines render 1px wide, and only
 `G.save` data persists (to IndexedDB); `G.filesystem` writes are lost on
 reload.
 
+### `game api [library | member | search <text>] [--json]`
+
+Explore the Lua bindings directly from the engine binary. The command uses
+the same metadata as `game stubs` and runs outside a project without SDL.
+
+```sh
+game api                            # List libraries and userdata types
+game api physics                    # Browse a library
+game api G.physics.apply_force      # Inspect arguments and return values
+game api vec2:distance              # Inspect a userdata method
+game api search "move toward"       # Search names and documentation
+game api graphics.set_color --json  # Inspect both overloads
+game api --json                     # Export the entire catalog
+```
+
+Exact lookup accepts the optional `G.` prefix for libraries. Use it to
+distinguish a library like `G.tilemap` from the userdata type `tilemap`.
+Text search ignores case and treats underscores as spaces. JSON output
+is an array with one object per matching type, member or overload. Missing
+matches return status 1 and an empty array in JSON mode.
+
 ### `game stubs [--output <path>]`
 
 Regenerate LuaLS type stubs. Default output: `definitions/game.lua`.
@@ -227,6 +509,19 @@ game completions man | sudo tee /usr/local/share/man/man1/game.1
 
 Show usage information for a command.
 
+### Comparing render performance
+
+Run the same scenario and seed several times without captures. The log
+reports per-frame averages for Lua drawing, CPU time submitting the frame
+(including driver waits), draw calls, vertices and commands. Frame time also
+includes updates and buffer swaps. Timing varies with the display backend,
+VSync and machine load. Percentiles use half-millisecond buckets through
+128 ms and logarithmic buckets for longer stalls.
+
+```sh
+game run games/aetherwatch --headless --scenario victory --seed 42 --frames 1600
+```
+
 ## Configuration
 
 `conf.json` fields and defaults:
@@ -255,6 +550,14 @@ is curated for browsing.
 
 ### G.graphics
 
+Text drawing, alignment, wrapping and measurement use the same kerning and
+letter spacing. Set spacing before measuring and reset it after drawing.
+The atlas covers printable ASCII. Other UTF-8 characters display as `?`.
+Dimensions round up to whole pixels. Tabs take four spaces.
+
+Both gradients preserve the drawing color. For a soft light, set the center
+color and draw a radial gradient with the same RGB and zero alpha at the rim.
+
 ```lua
 -- Clear / color
 G.graphics.clear([r, g, b, a])
@@ -266,6 +569,8 @@ G.graphics.draw_sprite(name, x, y [, angle])
 G.graphics.draw_image(name, x, y [, angle])
 G.graphics.draw_rect(x1, y1, x2, y2 [, angle])
 G.graphics.draw_rect_outline(x1, y1, x2, y2 [, angle])
+G.graphics.draw_gradient_rect(x1, y1, x2, y2, r, g, b, a) -- Current color to bottom RGBA
+G.graphics.draw_radial_gradient(x, y, rx, ry, r, g, b, a) -- Current color to rim RGBA
 G.graphics.draw_circle(x, y, r)
 G.graphics.draw_circle_outline(x, y, r)
 G.graphics.draw_ellipse(x, y, rx, ry)
@@ -279,6 +584,7 @@ G.graphics.draw_lines(points)
 
 -- Text
 G.graphics.print(text, x, y)                                            -- Debug font
+G.graphics.set_text_spacing(pixels) -- Extra space between glyphs. Reset with 0.
 G.graphics.draw_text(font, size, text, x, y)
 G.graphics.text_dimensions(font, size, text) -> width, height
 G.graphics.draw_text_wrapped(font, size, text, x, y, max_width [, align])
@@ -286,6 +592,16 @@ G.graphics.text_wrapped_height(font, size, text, max_width) -> height
 G.graphics.draw_text_colored(font, size, segments, x, y [, max_width, align])
 G.graphics.set_text_outline(r, g, b, a, thickness)
 G.graphics.clear_text_outline()
+G.graphics.set_text_weight(pixels)          -- -1 to 2 screen pixels, 0 resets
+G.graphics.set_text_bevel(strength)         -- upper-left light, 0 to 1, 0 resets
+G.graphics.set_text_gradient(r, g, b, strength) -- bottom tint, all values 0 to 255
+G.graphics.clear_text_gradient()
+G.graphics.set_text_shadow(r, g, b, a, dx, dy) -- RGBA 0 to 255, logical pixel offsets
+G.graphics.clear_text_shadow()
+
+-- Styles persist across plain, wrapped, and colored text draws. They leave
+-- measurements and wrapping unchanged. Allow extra room for outlines and
+-- shadows. A shadow adds a draw pass. Gradient tint preserves segment opacity.
 
 -- Transform stack
 G.graphics.push()
@@ -317,6 +633,53 @@ G.graphics.clear_stencil_test()
 G.graphics.set_blend_mode(mode)            -- "alpha"/"add"/"multiply"/"replace"/"premultiplied"
 G.graphics.take_screenshot([file]) -> byte_buffer | nil
 ```
+
+### G.effects
+
+Effects use the current transform and drawing target. They restore the tint,
+shader and blend mode after drawing. Run `game api effects` and
+`game api effect_trail` for the call signatures.
+
+```lua
+-- In init, allocate a reusable trail and a small transparent layer.
+self.trail = G.effects.new_trail(0.14)
+self.layer = G.graphics.new_canvas(32, 32)
+
+-- In update, sample the moving tip once per simulation tick.
+if firing then
+    self.trail:update(dt, x, y)
+else
+    self.trail:update(dt)  -- Keep fading after emission stops
+end
+-- Call self.trail:clear() when teleporting or restarting.
+
+-- In draw, paint the source at local coordinates.
+local g, fx = G.graphics, G.effects
+g.set_canvas(self.layer)
+g.clear(0, 0, 0, 0)
+g.set_color(60, 240, 255, 255)
+g.draw_circle(16, 16, 5)
+g.set_canvas()
+
+self.trail:draw(8, 60, 240, 255, 210)
+fx.flash(self.layer, x - 16, y - 16, hitAmount) -- 0 for normal, 1 for white
+fx.bloom(self.layer, x - 16, y - 16, 2, 1, 0.5)
+```
+
+Use a transparent canvas drawn with alpha blending. Switch away from the
+source canvas before sampling it. Bloom adds light from pixels above the
+brightness threshold. Its 5×5 kernel extends two source pixels past the
+canvas edge. Keep the source small for inexpensive local highlights.
+Both canvas effects accept a positive scale after the effect strength.
+
+A trail keeps up to 64 distinct points. Its width and opacity diminish as
+samples age. Drawing never advances the simulation.
+
+After detaching the camera, call `G.effects.transition("curtain", coverage)`
+to close from both sides. Use `"wipe"` for a left-to-right reveal of the
+overlay or `"fade"` for opacity. Animate coverage from 0 to 1, switch scenes
+under the cover, then animate back to 0. Append four RGBA components for
+a custom color. Aetherwatch uses this to dim the field behind the result.
 
 ### G.window
 
@@ -671,6 +1034,11 @@ map:layer_count() -> integer
 
 ### G.camera
 
+Camera shake decays with simulation time. Draw the world between
+`G.camera.attach()` and `G.camera.detach()`, then draw the HUD. For a board
+already in screen coordinates, translate by the negative shake offset
+between `G.graphics.push()` and `G.graphics.pop()` instead.
+
 ```lua
 G.camera.set(x, y)            G.camera.get() -> x, y
 G.camera.move(dx, dy)
@@ -686,7 +1054,8 @@ G.camera.set_bounds(x, y, w, h)
 G.camera.clear_bounds()
 
 -- Effects and coordinate conversion
-G.camera.shake(intensity, duration [, frequency])
+G.camera.shake(intensity, duration [, frequency]) -- Zero intensity cancels
+G.camera.shake_offset() -> dx, dy
 G.camera.to_world(sx, sy)  -> wx, wy
 G.camera.to_screen(wx, wy) -> sx, sy
 G.camera.mouse_world() -> wx, wy
@@ -719,6 +1088,11 @@ G.sound.play_effect(name)
 G.sound.play(name)                         -- Load + play immediately
 G.sound.set_global_volume(gain)
 ```
+
+A stereo limiter follows the master volume control in every game. Peaks above
+0.5 (about −6 dBFS) reduce both channels together immediately. The limiter
+holds for 10 ms and releases with a 120 ms time constant, without boosting
+quiet sounds or buffering additional audio.
 
 ### G.timer
 
@@ -843,6 +1217,7 @@ G.system.set_clipboard(text)
 G.system.get_clipboard() -> string
 G.system.open_url(url) -> error
 G.system.cli_arguments() -> table
+G.system.param(name, fallback) -> number|boolean|string
 
 -- Time scaling
 G.system.set_time_scale(scale)
@@ -935,12 +1310,12 @@ local vol   = G.save.get("settings", "volume")  -- 0.8
 
 ### G.log
 
+Log level controls are available in debug builds.
+
 ```lua
 G.log.set_level(channel, level)
 G.log.get_level(channel) -> string
-G.log.info(message)
-G.log.warn(message)
-G.log.error(message)
+print(message)  -- Log a message in all builds
 ```
 
 Channels: `general`, `graphics`, `physics`, `audio`, `input`, `assets`,
@@ -948,9 +1323,10 @@ Channels: `general`, `graphics`, `physics`, `audio`, `input`, `assets`,
 
 ### G.test
 
-Available only when the engine is launched with `--test`. Drives synthetic
-input and yields a coroutine across frames so headless integration tests
-can be written in Lua.
+Define `function Game:test_inputs()` on the returned game table. Under
+`--test`, `G.test.is_active()` is true during initialization. The coroutine
+resumes before action polling and update. Yield after injecting input before
+checking its effects. See [the platformer](games/platformer/game.lua).
 
 ```lua
 G.test.key_down(key)              G.test.key_up(key)
@@ -960,9 +1336,23 @@ G.test.controller_down(button)    G.test.controller_up(button)
 G.test.controller_axis(axis, value)
 G.test.wait_frames(n)
 G.test.wait_seconds(seconds)
+G.test.metric(name, value)
+G.test.event(name [, data])
 G.test.is_active() -> boolean
 G.test.assert_true(cond [, msg])
 ```
+
+In any run writing `results.json`, including a plain `--frames` run,
+`metric` stores a finite number under a nonempty string name. Repeated
+writes replace the value. Use `event` for a history of discrete changes.
+It snapshots the optional JSON-compatible table at the call site, up to
+4096 values and 64 levels of nesting. Frame 0 covers initialization and
+the first test resume. Updates and draws use one-based frame numbers.
+After a wait, the coroutine sees the frame that just finished.
+
+Both calls do nothing when reporting is off. Unused `metrics` and `events`
+fields are omitted. Events stay in memory until shutdown, so use metrics
+for values updated every tick.
 
 ### Userdata types
 
@@ -1019,12 +1409,17 @@ XML spritesheets using the TextureAtlas format are also supported.
 
 In development mode (`game run`), the engine watches the project directory
 for changes using inotify. When a file changes, assets are repacked and
-scripts are reloaded automatically. Disable with `--no-hotreload`.
+script changes restart Lua gameplay. Art and audio edits preserve physics bodies
+and timers. Disable with `--no-hotreload`.
 
 ## Example games
 
 The `games/` directory contains example projects:
 
+- **[aetherwatch/](games/aetherwatch/README.md)** is an isometric tactics
+  game with a story campaign and six-battle solo runs. Hire heroes and open
+  upgrade packs between battles in the Great Arcane Wars.
+  Run `build/game run games/aetherwatch`.
 - **space-garbage/** --- Asteroids-style shooter with menus, waves of
   splitting meteors, three enemy types (chaser, turret, bomber), powerups,
   high scores, CRT shader, parallax starfield. Demonstrates the scene
@@ -1032,7 +1427,7 @@ The `games/` directory contains example projects:
 - **platformer/** --- Tile-based platformer loaded from a Tiled TMX map.
   Demonstrates the tilemap system with AABB collision, animated player,
   gravity, and camera following.
-- **flappybird/** --- Classic Flappy Bird clone written in Fennel.
+- **flappybird/** --- Side-scrolling arcade game written in Lua.
 
 The `assets/` directory contains additional test programs (testdrawing,
 pong, etc.) used during engine development.
@@ -1085,7 +1480,7 @@ src/                 C++ engine source
 libraries/           Vendored third-party libraries
 games/               Example game projects
 assets/              Test programs, sprites, shaders, audio
-tests/               GoogleTest suite (272 tests, 14 files)
+tests/               GoogleTest and CLI integration tests
 design/              Design documents and architecture notes
 scripts/             Build and development helper scripts
 cmake/               CMake toolchain files (MinGW, osxcross)

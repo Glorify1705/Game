@@ -174,8 +174,8 @@ ErrorOr<void> WriteEntireFile(const char* path, ByteSlice data) {
 ErrorOr<void> WriteFile(const char* path, const char* contents) {
   FILE* f = fopen(path, "w");
   if (f == nullptr) return Error::Errno(errno);
-  DEFER([f] { fclose(f); });
-  fputs(contents, f);
+  const bool ok = fputs(contents, f) != EOF;
+  if (fclose(f) != 0 || !ok) return Error::Message("write failed");
   return {};
 }
 

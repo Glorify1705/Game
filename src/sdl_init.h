@@ -30,11 +30,11 @@ struct SdlContext {
 void InitializeLogging();
 
 // Initializes SDL subsystems, creates the window, loads the GL context,
-// and opens the audio device stream. Any failure CHECK-fails. The audio
+// and opens the audio device stream. On failure, read SDL_GetError()
+// and call ShutdownSdl even for a partially initialized context. The audio
 // stream is paused; the caller must SDL_ResumeAudioDevice when ready.
-SdlContext InitializeSdl(const GameConfig& config,
-                         SDL_AudioStreamCallback audio_cb,
-                         void* audio_cb_userdata);
+bool InitializeSdl(const GameConfig& config, SDL_AudioStreamCallback audio_cb,
+                   void* audio_cb_userdata, SdlContext* out);
 
 // Tears down everything InitializeSdl created and quits SDL. Does not
 // touch PhysFS (which is initialized separately in game.cc).

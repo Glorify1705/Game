@@ -49,3 +49,6 @@ workbench
 toolchains/
 build-web/
 .emscripten-cache/
+
+# Automated game runs
+artifacts/

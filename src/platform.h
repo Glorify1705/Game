@@ -42,9 +42,9 @@ ErrorOr<void> WriteFileF(const char* path, const char* fmt, Args... args) {
   if (f == nullptr) return Error::Errno(errno);
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wformat-nonliteral"
-  fprintf(f, fmt, args...);
+  const int written = fprintf(f, fmt, args...);
 #pragma GCC diagnostic pop
-  fclose(f);
+  if (fclose(f) != 0 || written < 0) return Error::Message("write failed");
   return {};
 }
 

@@ -27,7 +27,7 @@ class Stats {
 
  private:
   double min_, max_, avg_, stdev2_, samples_, sum_, m2n_;
-  std::array<size_t, 32> buckets_;
+  std::array<size_t, 256 + 32> buckets_;
 };
 
 }  // namespace G

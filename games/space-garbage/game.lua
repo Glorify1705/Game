@@ -691,7 +691,7 @@ function G1:update(t, dt)
 
 	if self.state == "game_over" then
 		if G.input.is_key_pressed("return") or G.input.is_key_pressed("enter") then
-			G.log.info("Game over -> name_entry with score " .. tostring(self.score))
+			print("Game over -> name_entry with score " .. tostring(self.score))
 			G.scene.switch("name_entry", self.score)
 			return
 		end

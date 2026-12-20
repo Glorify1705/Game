@@ -3,6 +3,7 @@
 #include <string_view>
 
 #include "cli.h"
+#include "cli_metadata.h"
 #include "platform.h"
 #include "stringlib.h"
 
@@ -28,34 +29,13 @@ void RemoveBlobsDir(const char* blobs_dir) {
   printf("Deleted %s\n", blobs_dir);
 }
 
-void PrintHelp() {
-  printf("Usage: game clean [directory]\n");
-  printf("\n");
-  printf("Deletes the cached asset database for a game project.\n");
-  printf("The cache is stored in a per-project directory under the\n");
-  printf("user's cache folder.\n");
-  printf("\n");
-  printf("Arguments:\n");
-  printf(
-      "  directory             Project directory (default: current "
-      "directory)\n");
-}
-
 }  // namespace
 
 int CmdClean(Slice<const char*> args, Allocator*) {
-  const char* source_directory = ".";
-
-  for (size_t i = 1; i < args.size(); ++i) {
-    std::string_view arg = args[i];
-    if (arg == "--help" || arg == "-h") {
-      PrintHelp();
-      return 0;
-    }
-    if (arg[0] != '-') {
-      source_directory = args[i];
-    }
-  }
+  CliArgs cli;
+  if (!cli.Parse(args)) return 1;
+  if (cli.help) return CmdHelp("game", args[0]);
+  const char* source_directory = cli.positional ? cli.positional : ".";
 
   if (!DirectoryExists(source_directory)) {
     fprintf(stderr, "Error: directory '%s' does not exist.\n",
