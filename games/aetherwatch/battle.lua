@@ -94,6 +94,16 @@ function Battle.new(guard_hp, squads, stage, crew, mods)
 		self.banner = at(self, arena.banner[1], arena.banner[2])
 		self.banner.kind = "banner"
 	end
+	if arena.flag then
+		self.flag = at(self, arena.flag[1], arena.flag[2])
+		self.flagStart = self.flag
+		self.home = at(self, arena.home[1], arena.home[2])
+	end
+	if arena.defense then
+		local pos = arena.forts[arena.defense.fort]
+		self.stronghold = at(self, pos[1], pos[2])
+		assert(self.stronghold.kind == "fort")
+	end
 	-- Keep the courtyard level with the uphill lip. Use the projected deck
 	-- for drawing, movement and picking, but keep z for the combat rules.
 	-- A campaign objective can replace a fort, as at the rail switch.
@@ -284,7 +294,10 @@ function Battle.new(guard_hp, squads, stage, crew, mods)
 		for i, pos in ipairs(arena.guards) do
 			if i <= 3 or i == 6 then
 				local priority = arena.targets and arena.targets[i]
-				if priority then
+				if arena.flag and i == 6 then
+					unit("Sentinel", "Flag guard", "gun", pos[1], pos[2], guard_hp + 2, 2, 3, 2)
+					self.units[#self.units].sentry = true
+				elseif priority then
 					local ranged = arena.theme == "iron"
 					unit(
 						priority,
@@ -498,6 +511,9 @@ function Battle:inflict(source, target, amount)
 		Classes.rescue(self, target)
 	end
 	if target.hp == 0 then
+		if target == self.carrier then
+			self.carrier, self.flag = nil, target.tile
+		end
 		target.tile.unit = nil
 		if source.ally and not self.arena.academy then
 			self.gold = self.gold + 20
@@ -526,6 +542,29 @@ function Battle:strike(target)
 	return amount, bonus, angle, affinity, critical, monsterBonus
 end
 
+-- Commit objectives only after movement, reactions and ability effects resolve.
+-- An unconfirmed move can still be undone.
+local function resolveObjective(b, u, ready, other)
+	local fort = b.stronghold
+	if fort and fort.unit and not fort.unit.ally then
+		return "Defeat", "The fort was breached"
+	end
+	if u.ally and u.hp > 0 and not u.air then
+		if u.tile == b.flag then
+			b.carrier, b.flag = u, nil
+		end
+		if u == b.carrier and u.tile == b.home then
+			return "Victory", "Flag returned"
+		end
+		if u.tile == b.banner then
+			return "Victory", "Banner secured"
+		end
+	end
+	if fort and not u.ally and other and not ready and b.round >= b.arena.defense.rounds then
+		return "Victory", "Fort held"
+	end
+end
+
 function Battle:finish()
 	local u = self.active
 	if u.hp > 0 and u.tile.kind == "fort" then
@@ -550,7 +589,11 @@ function Battle:finish()
 			end
 		end
 	end
-	if (u.ally and u.tile == self.banner) or (self.arena.targets and not priority) then
+	self.outcome, self.reason = resolveObjective(self, u, ready, other)
+	if self.outcome then
+		return
+	end
+	if self.arena.targets and not priority then
 		self.outcome = "Victory"
 	elseif not other then
 		self.outcome = u.ally and "Victory" or "Defeat"
@@ -588,10 +631,37 @@ end
 function Battle:plan()
 	local u = self.active
 	local _, options = self:reachable(u)
+	-- Keep a gunner at the flag until someone steals it.
+	if u.sentry and self.flag == self.flagStart then
+		options = { u.tile }
+	end
 	-- Distance along the board keeps units moving toward bridges across gaps.
 	local route, queue = {}, {}
+	-- Attackers advance on the fort even if a hero tries to draw them away.
+	-- In simulations, assign one defender to anchor it and one runner to the flag.
+	local runner
+	for i = 1, self.allies do
+		if self.units[i].hp > 0 then
+			runner = self.units[i]
+			break
+		end
+	end
+	local destination
+	if self.stronghold and (not u.ally or u == runner) then
+		destination = self.stronghold
+	elseif u == self.carrier then
+		destination = self.home
+	elseif u == runner and self.flag then
+		destination = self.flag
+	elseif not u.ally and self.carrier and not self.carrier.air then
+		destination = self.carrier.tile
+	end
+	if destination then
+		route[destination] = 0
+		queue[1] = destination
+	end
 	for _, v in ipairs(self.units) do
-		if v.ally ~= u.ally and v.hp > 0 and not v.air then
+		if not destination and v.ally ~= u.ally and v.hp > 0 and not v.air then
 			route[v.tile] = 0
 			table.insert(queue, v.tile)
 		end
@@ -622,9 +692,25 @@ function Battle:plan()
 				if p.kind == "forest" or (p.kind == "fort" and u.hp < u.max_hp) then
 					score = score + 2
 				end
+				if destination then
+					-- Prioritize progress, then take the best shot along that route.
+					score = (amount and score or 0) - (route[p] or 100) * 1000
+					if amount and v.tile == destination then
+						score = score + 400
+					end
+				end
 				if score > best then
 					best, goal, victim = score, p, v
 				end
+			end
+		end
+	end
+	-- An airborne squad has no valid attack target. The fort is still exposed.
+	if not victim and destination then
+		goal = u.tile
+		for _, p in ipairs(options) do
+			if (route[p] or math.huge) < (route[goal] or math.huge) then
+				goal = p
 			end
 		end
 	end

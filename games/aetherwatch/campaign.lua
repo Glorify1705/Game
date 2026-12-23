@@ -53,7 +53,7 @@ Campaign.chapters = {
 	},
 	{
 		name = "The Broken Crown",
-		maps = { Maps[5], Maps[2], Maps[4] },
+		maps = { Maps[5], Maps[7], Maps[4] },
 		squad = "Thorn Knights",
 		leader = "Rook",
 		kind = "lance",
@@ -62,7 +62,7 @@ Campaign.chapters = {
 	},
 	{
 		name = "The Last Hymn",
-		maps = { Maps[6], Maps[3], Maps[5] },
+		maps = { Maps[6], Maps[8], Maps[5] },
 		squad = "Iron Choir",
 		leader = "Lyra",
 		element = "Gale",
@@ -91,6 +91,7 @@ function Campaign.arena(stage, index)
 	a.rank = stage
 	if index == 3 then
 		a.boss = chapter
+		a.defense, a.flag, a.home = nil, nil, nil
 		a.tutorial, a.banner, a.targets = nil, nil, nil
 		a.objective = "Beat " .. chapter.squad
 		a.story = "Defeat the entire squad. " .. chapter.tip
@@ -99,39 +100,36 @@ function Campaign.arena(stage, index)
 			a.name = "Officer Trials"
 			a.heroes = { { 5, 11 }, { 5, 12 }, { 4, 10 }, { 4, 13 } }
 			a.guards = { { 14, 10 }, { 12, 12 }, { 15, 13 } }
+		elseif stage == 3 then
+			a.heroes = { { 14, 23 }, { 15, 24 }, { 16, 23 }, { 14, 24 } }
 		end
 	elseif index == 1 and (stage == 3 or stage == 5) then
-		a.heroes = { a.heroes[3], a.heroes[4], a.heroes[1], a.heroes[2] }
 		if stage == 3 then
+			a.heroes = { a.heroes[3], a.heroes[4], a.heroes[1], a.heroes[2] }
 			a.targets = { [2] = "Courier" }
 			a.objective = "Intercept the courier"
 			a.story = "Stop the courier at the north crossing."
 		else
 			a.banner = nil
-			a.objective = "Secure the caravan"
-			a.story = "Defeat the raiders on the road to Aurelia."
+			a.heroes = { { 10, 15 }, { 9, 14 }, { 10, 16 }, { 9, 15 } }
+			a.defense = { fort = 1, rounds = 4 }
+			a.objective = "Guard the caravan"
+			a.story = "Keep raiders off the fort for four rounds while the caravan escapes."
 		end
-	elseif stage >= 3 and index == 2 then
+	elseif index == 2 and (stage == 3 or stage == 4 or stage == 5 or stage == 8) then
 		-- Approach from the other flank on return visits.
 		a.heroes = { a.heroes[3], a.heroes[4], a.heroes[1], a.heroes[2] }
 		if stage == 3 then
-			a.banner = { 14, 12 }
-			a.objective = "Take the rail switch"
-			a.story = "Hold the east bridge switch at turn end or defeat the patrol."
+			a.flag, a.home = { 16, 12 }, { 6, 9 }
+			a.guards =
+				{ a.guards[1], a.guards[2], a.guards[3], a.guards[4], a.guards[5], { 17, 12 } }
+			a.objective = "Capture the flag"
+			a.story = "Bring the signal flag across the canal to the mint beacon."
 		elseif stage == 5 then
 			a.banner = nil
 			a.targets = { [6] = "Castellan" }
 			a.objective = "Defeat the castellan"
 			a.story = "Enter through the west gate and defeat the castellan."
-		elseif stage == 6 then
-			a.banner = nil
-			a.objective = "Clear the pass"
-			a.story = "Defeat the patrol before it can reinforce the keep."
-		elseif stage == 7 then
-			a.targets = nil
-			a.banner = { 22, 15 }
-			a.objective = "Raise the standard"
-			a.story = "Hold the forum at turn end or defeat the garrison."
 		elseif stage == 8 then
 			a.targets = nil
 			a.objective = "Silence the cathedral"
@@ -174,7 +172,7 @@ function Campaign.lesson(b)
 		u.range == 1 and "Attack ends this hero's turn." or "Cast from here. No move needed."
 end
 
-function Campaign.marker(game)
+function Campaign.marker(game, position)
 	local b = game.battle
 	local p = Campaign.lesson(b)
 	if p and game:ready() then
@@ -185,8 +183,40 @@ function Campaign.marker(game)
 		P.tri(p.x - 15, y, p.x + 15, y, p.x, y + 17, 0x211932)
 		P.tri(p.x - 10, y + 2, p.x + 10, y + 2, p.x, y + 13, 0xffdf65)
 	end
-	if b.banner then
-		local x, y = b.banner.x + 29, b.banner.y
+	local goal = b.stronghold or b.home
+	if goal then
+		local x, y = goal.x, goal.y
+		local mint, ink = 0x71ffdd, 0x151833
+		P.edge(x, y, 62, 31, mint)
+		P.edge(x, y, 58, 29, mint)
+		y = y - 136 + math.sin(game.time * 3) * 4
+		P.glow(x, y, 52, 45, mint, 95)
+		P.tri(x - 9, y + 26, x + 9, y + 26, x, y + 37, mint)
+		if b.stronghold then
+			for size = 24, 20, -4 do
+				local color = size == 24 and mint or ink
+				P.rect(x - size, y - size, size * 2, size, color)
+				P.tri(x - size, y, x + size, y, x, y + size, color)
+			end
+			P.rect(x - 12, y - 7, 24, 5, mint)
+			P.rect(x - 2, y - 16, 5, 23, mint)
+		else
+			P.gem(x, y, 27, 26, ink)
+			P.gem(x, y, 22, 21, mint)
+			P.gem(x, y, 14, 13, ink)
+			P.star(x, y, 10, mint)
+		end
+	end
+	local flag = b.banner or b.flag
+	if flag or b.carrier then
+		local x, y
+		if b.carrier then
+			x, y = position(game, b.carrier)
+			x = x + 33
+		else
+			x, y = flag.x + 29, flag.y
+			P.edge(flag.x, flag.y, 60, 30, 0xffdf65)
+		end
 		P.rect(x - 2, y - 102, 5, 102, 0x362039)
 		P.rect(x - 1, y - 102, 2, 102, 0xffdb80)
 		P.gem(x, y - 104, 6, 9, 0xffdf65)

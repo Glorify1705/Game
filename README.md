@@ -1417,7 +1417,7 @@ and timers. Disable with `--no-hotreload`.
 The `games/` directory contains example projects:
 
 - **[aetherwatch/](games/aetherwatch/README.md)** is an isometric tactics
-  game with a story campaign and six-battle solo runs. Hire heroes and open
+  game with a story campaign and eight-battle solo runs. Hire heroes and open
   upgrade packs between battles in the Great Arcane Wars.
   Run `build/game run games/aetherwatch`.
 - **space-garbage/** --- Asteroids-style shooter with menus, waves of

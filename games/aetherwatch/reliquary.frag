@@ -256,7 +256,7 @@ vec3 siege(vec2 uv, float time) {
     return sky;
 }
 vec4 effect(vec4 color, sampler2D tex, vec2 st, vec2 screen) {
-    vec2 uv = (screen - vec2(320., 150.)) * vec2(1., -1.) / 300.;
+    vec2 uv = (screen - vec2(640., 300.)) * vec2(1., -1.) / 600.;
     float f = mod(reel, 6.) / 6.;
     vec3 col;
     if (reel >= 24.) {
@@ -276,6 +276,6 @@ vec4 effect(vec4 color, sampler2D tex, vec2 st, vec2 screen) {
         col = chamber(eye, ray, smoothstep(18., 22., reel));
     }
     col *= 1. - .36 * dot(uv, uv);
-    col += .024 * (hash(screen + floor(reel * 24.)) - .5);
+    col += .012 * (hash(screen + floor(reel * 24.)) - .5);
     return vec4(col, 1.);
 }

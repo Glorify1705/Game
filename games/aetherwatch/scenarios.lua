@@ -87,10 +87,44 @@ local function nave(c, r)
 	return z, false
 end
 
+-- The cloister has four entrances. The side galleries bypass the garden pool.
+local function abbey(c, r)
+	local x, y = abs(c - 13), abs(r - 13)
+	local d = max(x, y)
+	local z = max(0, 3 - floor(r / 3))
+	if d == 7 and min(x, y) > 1 then
+		return z, false, x == y and "belfry" or "arcade"
+	end
+	if x == 3 and r == 4 then
+		return z, false, "belfry"
+	end
+	return z, x <= 2 and y <= 2
+end
+
+-- Three crossings force a choice between the near bank and a deep flank.
+local function crypt(c, r)
+	if c == 8 or c == 9 or c == 15 or c == 16 then
+		return 0, true
+	end
+	local d = abs(c - 12)
+	local north = d + abs(r - 5)
+	local south = abs(c - 20) + abs(r - 19)
+	local z = max(0, 2 - floor(min(north, south) / 2))
+	if north == 2 and r == 5 or south == 2 and r == 19 or d == 6 and r == 12 then
+		return z, false, "brazier"
+	end
+	if (d == 7 or d == 9 or d == 1) and (r == 3 or r == 9 or r == 15 or r == 21) then
+		return z, false, "sarcophagus"
+	end
+	return z, false
+end
+
 local maps = {
 	{
 		name = "Amber Oasis",
 		theme = "sand",
+		region = "Oasis",
+		tip = "Skirt the pool and take the flag from the south.",
 		size = 24,
 		landscape = dunes,
 		colors = { 0xf4d588, 0xe6b567, 0xd59053, 0xb96648 },
@@ -110,13 +144,15 @@ local maps = {
 	{
 		name = "Frostbite Pass",
 		theme = "snow",
+		region = "Mountain pass",
+		tip = "Keep enemies off the marked fort for five rounds.",
 		size = 26,
 		landscape = pass,
 		colors = { 0x708ead, 0x8baeca, 0xb6d6e3, 0xd6e9f3, 0xf4faff },
-		objective = "Reach the summit",
-		banner = { 15, 4 },
-		story = "Reach the north flag or defeat the patrol.",
-		heroes = { { 14, 23 }, { 15, 24 }, { 16, 23 }, { 14, 24 } },
+		objective = "Hold the fort",
+		defense = { fort = 1, rounds = 5 },
+		story = "Keep enemies off the shield for five rounds.",
+		heroes = { { 13, 18 }, { 14, 18 }, { 13, 19 }, { 14, 19 } },
 		guards = { { 13, 14 }, { 12, 11 }, { 14, 6 }, { 11, 16 }, { 16, 8 }, { 16, 5 } },
 		roads = {},
 		lanes = {},
@@ -129,6 +165,8 @@ local maps = {
 	{
 		name = "Aurelia",
 		theme = "city",
+		region = "Imperial city",
+		tip = "Cross upriver to flank the prefect in the forum.",
 		size = 31,
 		landscape = capital,
 		colors = { 0xe2c29a, 0xeed6ad, 0xf6dfc6, 0xffecc6 },
@@ -148,6 +186,8 @@ local maps = {
 	{
 		name = "Roseglass Keep",
 		theme = "castle",
+		region = "Castle",
+		tip = "Breach both walls or circle to the west gate.",
 		size = 24,
 		landscape = castle,
 		colors = { 0x75a376, 0x9db784, 0xd5b995, 0xefd6af },
@@ -167,6 +207,8 @@ local maps = {
 	{
 		name = "Iron Bastion",
 		theme = "iron",
+		region = "Fortress",
+		tip = "Split at the outer wall and regroup at the inner gate.",
 		size = 26,
 		landscape = bastion,
 		colors = { 0x62586a, 0x786677, 0x907478, 0xac8776 },
@@ -186,6 +228,8 @@ local maps = {
 	{
 		name = "Starfall Cathedral",
 		theme = "glass",
+		region = "Cathedral",
+		tip = "Use the side aisles to reach the two singers first.",
 		size = 25,
 		landscape = nave,
 		colors = { 0x574673, 0x715783, 0x896197, 0xc497bb },
@@ -202,9 +246,61 @@ local maps = {
 		runes = { { 13, 18 }, { 7, 11 }, { 19, 11 }, { 13, 6 } },
 		towers = {},
 	},
+	{
+		name = "Vesper Abbey",
+		theme = "abbey",
+		region = "Abbey",
+		tip = "Bring the gold flag back to the mint beacon.",
+		size = 25,
+		landscape = abbey,
+		colors = { 0x789775, 0x97ac85, 0xd8bb8a, 0xf5daaa },
+		objective = "Capture the flag",
+		flag = { 13, 4 },
+		home = { 13, 21 },
+		story = "Take the gold flag and return it to the mint beacon.",
+		heroes = { { 12, 22 }, { 14, 22 }, { 13, 22 }, { 13, 23 } },
+		guards = { { 13, 17 }, { 9, 10 }, { 16, 8 }, { 18, 13 }, { 8, 13 }, { 13, 5 } },
+		roads = { 4, 8, 18, 22 },
+		lanes = { 4, 9, 17, 22 },
+		woods = { { 9, 13, 2 }, { 17, 13, 2 }, { 3, 7, 2 }, { 23, 7, 2 } },
+		shops = { { 11, 22 } },
+		forts = { { 4, 13 }, { 22, 13 } },
+		runes = { { 12, 18 }, { 10, 11 }, { 16, 15 }, { 13, 8 } },
+		towers = {},
+	},
+	{
+		name = "The Drowned Vault",
+		theme = "crypt",
+		region = "Flooded crypt",
+		tip = "Split at the bridges to strike both raised tombs.",
+		size = 23,
+		landscape = crypt,
+		colors = { 0x485770, 0x667386, 0x8d8894 },
+		objective = "Defeat both wardens",
+		targets = { [2] = "Sexton", [6] = "Keeper" },
+		story = "Silence both wardens across the flooded vault.",
+		heroes = { { 4, 10 }, { 4, 14 }, { 4, 9 }, { 4, 15 } },
+		guards = { { 10, 12 }, { 12, 5 }, { 14, 12 }, { 19, 6 }, { 19, 18 }, { 20, 19 } },
+		roads = { 6, 12, 18 },
+		lanes = { 4, 12, 20 },
+		woods = {},
+		shops = { { 3, 12 } },
+		forts = { { 12, 12 }, { 18, 12 } },
+		runes = { { 7, 6 }, { 7, 18 }, { 12, 8 }, { 17, 18 }, { 17, 12 } },
+		towers = {},
+	},
 }
 for i, a in ipairs(maps) do
-	local track = ({ "meridian", "viaduct", "meridian", "engine", "engine", "viaduct" })[i]
+	local track = ({
+		"meridian",
+		"viaduct",
+		"meridian",
+		"engine",
+		"engine",
+		"viaduct",
+		"meridian",
+		"viaduct",
+	})[i]
 	a.track = track .. ".ogg"
 	a.title = ({
 		meridian = "Glass Meridian",

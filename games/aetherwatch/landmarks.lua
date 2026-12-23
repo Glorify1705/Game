@@ -135,6 +135,63 @@ local function build(kind, v)
 		if temple then
 			gem(x, a - 57, 7, 12, gold)
 		end
+	elseif kind == "arcade" or kind == "belfry" then
+		local bell = kind == "belfry"
+		local a = block(b, 51, bell and 52 or 12, 0xdabd8c, 0x957562, cream)
+		if bell then
+			for _, s in ipairs({ -1, 1 }) do
+				gem(x + s * 24, a + 11, 6, 18, ink)
+				gem(x + s * 24, a + 11, 3, 13, gold)
+			end
+		end
+		for _, s in ipairs({ -1, 1 }) do
+			local u = x + s * 32
+			rect(u - 9, a - 65, 18, 48, 0xa3785c)
+			rect(u - 8, a - 65, 10, 48, cream)
+			rect(u - 12, a - 60, 24, 6, gold)
+			tri(u, a - 64, u, a - 35, x, a - 64, 0xc49a70)
+		end
+		if not bell then
+			-- Iron screens distinguish the blocked arcades from open gates.
+			rect(x - 23, a - 52, 46, 35, 0x363046)
+			for i = -2, 2 do
+				rect(x + i * 9 - 1, a - 51, 3, 34, 0xb3875b)
+			end
+			gem(x, a - 34, 9, 13, gold)
+			gem(x, a - 34, 6, 9, 0x317269)
+		else
+			line(x, a - 66, x, a - 42, ink)
+			oval(x, a - 25, 5, 6, ink)
+			oval(x, a - 46, 13, 12, 0xf9b449)
+			quad(x - 12, a - 48, x + 12, a - 48, x + 18, a - 30, x - 18, a - 30, 0xe78f33)
+			rect(x - 9, a - 49, 5, 18, cream)
+			rect(x - 20, a - 32, 40, 4, gold)
+		end
+		block(a - 46, 52, 8, 0x904b36, 0x60333e, cream)
+		roof(a - 54, 52, bell and 56 or 37, 0x429486, 0x235464)
+		if bell then
+			gem(x, a - 109, 5, 9, gold)
+		end
+	elseif kind == "sarcophagus" then
+		local a = block(b, 49, 12, 0x687287, 0x3d3b55, 0xa19aac)
+		a = block(a - 6, 39, 28, 0x525372, 0x35324c, 0x877c93)
+		for _, s in ipairs({ -1, 1 }) do
+			gem(x + s * 18, a + 4, 6, 10, ink)
+			gem(x + s * 18, a + 4, 3, 6, 0x76ffe4)
+		end
+		block(a + 3, 44, 8, 0xb29674, 0x84615d, 0xd3c2af)
+		gem(x, a - 27, 32, 16, 0x524761)
+		P.star(x, a - 27, 11, gold)
+	elseif kind == "brazier" then
+		local a = block(b, 38, 18, 0x777890, 0x43435e, 0xc0ab88)
+		a = block(a - 10, 19, 50, 0x5a5d83, 0x383459, 0xb69472)
+		block(a + 4, 32, 13, 0xca9361, 0x82534d, gold)
+		oval(x, a - 25, 24, 11, ink)
+		P.glow(x, a - 49, 52, 54, 0x39ffe0, 124)
+		for i = -1, 1 do
+			gem(x + 12 * i, a - 45, 11, i == 0 and 36 or 21, 0x28ded8)
+		end
+		gem(x, a - 42, 10, 23, 0xdffff2)
 	elseif kind == "pew" then
 		block(b, 46, 23, 0x9a5543, 0x5d3242, 0xe89a58)
 		block(b - 8, 37, 21, 0x743449, 0x482039, 0xb77157)

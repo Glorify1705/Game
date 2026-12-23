@@ -241,6 +241,7 @@ function Game:init()
 	input.bind("music", { "key:m" })
 	input.bind("up", { "key:up" })
 	input.bind("down", { "key:down" })
+	self.pixelArt = G.save.get("options", "pixelArt") ~= false
 	self.sky = G.graphics.new_canvas(1280, 700)
 	self.terrain = G.graphics.new_canvas(Layout.width, Layout.height, { filter = "nearest" })
 	input.bind("mode", { "key:s" })
@@ -289,7 +290,13 @@ function Game:finish()
 	local b = self.battle
 
 	self.run:record_losses(b)
+	local carrier = b.carrier
 	b:finish()
+	if b.carrier and not carrier then
+		Cues.play("confirm")
+		Feedback.cast(self, b.carrier)
+		G.test.event("flag_taken", { hero = b.carrier.name })
+	end
 	if not b.outcome then
 		Feedback.focus(self, b.active)
 	end
@@ -307,7 +314,7 @@ function Game:finish()
 			Cues.play("defeat")
 		end
 		G.test.metric("victory", b.outcome == "Victory" and 1 or 0)
-		G.test.event("battle_end", { outcome = b.outcome })
+		G.test.event("battle_end", { outcome = b.outcome, reason = b.reason })
 	end
 end
 
@@ -354,6 +361,10 @@ function Game:attack(target)
 			self:finish()
 			return
 		end
+	end
+	if not b.active.ally and b.active.tile == b.stronghold then
+		self:finish()
+		return
 	end
 	if b:damage(b.active, target) then
 		if b.active.range > 1 then
@@ -613,7 +624,7 @@ function Game:update(_, dt)
 		end
 		if m.age >= m.step * (#m.path - 1) then
 			self.motion = nil
-			if m.target then
+			if m.target or not m.unit.ally then
 				self:attack(m.target)
 			else
 				self:refresh()
@@ -693,7 +704,7 @@ function Game:update(_, dt)
 		self.pause = self.pause - dt
 		if self.pause <= 0 then
 			local goal, victim = b:plan()
-			if victim then
+			if victim or goal ~= b.active.tile then
 				self:move(goal, victim)
 			else
 				self:finish()
@@ -763,15 +774,16 @@ function Game:update(_, dt)
 	end
 end
 
-function Game:draw_scene()
+-- Finish all offscreen work before binding the frame canvas. Canvas changes
+-- reset the render target and do not form a stack.
+function Game:prepare_scene()
 	if self.stage == 1 and self.reel and not self.menu then
-		return Prologue.draw(self, Layout.current())
+		return Prologue.prepare(self)
 	end
 	Sprites.prepare()
 	Terrain.prepare()
 	Landmarks.prepare(self.battle)
 	local gfx = G.graphics
-	local l = Layout.current()
 	if not self.sky_ready then
 		gfx.set_canvas(self.sky)
 		gfx.clear(22, 18, 44, 255)
@@ -780,7 +792,7 @@ function Game:draw_scene()
 		self.sky_ready = true
 	end
 	if self.reel and not self.menu then
-		return Prologue.draw(self, l)
+		return Prologue.prepare(self)
 	end
 	if self.battle and self.cached_arena ~= self.battle.arena then
 		gfx.set_canvas(self.terrain)
@@ -789,7 +801,13 @@ function Game:draw_scene()
 		gfx.set_canvas()
 		self.cached_arena = self.battle.arena
 	end
+end
 
+function Game:draw_scene(l, sx, sy)
+	local gfx = G.graphics
+	if self.reel and not self.menu then
+		return Prologue.draw(self, l)
+	end
 	-- Fill the background independently. On tall windows favor the moon
 	-- on the right of the skyline when cropping the scenery.
 	gfx.set_color("white")
@@ -824,7 +842,12 @@ function Game:draw_scene()
 	if tint then
 		require("paint").rect(0, 0, l.width, l.height, tint, 96)
 	end
-	gfx.set_scissor(0, math.floor(96 * l.ui), l.width, math.floor(l.height - 200 * l.ui))
+	gfx.set_scissor(
+		0,
+		math.floor(96 * l.ui * sy),
+		math.floor(l.width * sx + 0.5),
+		math.floor((l.height - 200 * l.ui) * sy)
+	)
 	local dx, dy = G.camera.shake_offset()
 	gfx.push()
 	gfx.translate(l.left - math.floor(dx + 0.5), l.top - math.floor(dy + 0.5))
@@ -834,7 +857,7 @@ function Game:draw_scene()
 	gfx.draw_canvas(self.terrain, 0, 0)
 	gfx.set_blend_mode("alpha")
 	Field.draw(self)
-	Campaign.marker(self)
+	Campaign.marker(self, Field.position)
 	gfx.pop()
 	gfx.clear_scissor()
 	Hud.draw(self, l)
@@ -846,12 +869,44 @@ function Game:draw_scene()
 		Hud.skills(self, l)
 	end
 end
+-- A fixed design-resolution canvas keeps the texture count constant on resize.
+local frameWidth, frameHeight = 1280, 800
 function Game:draw()
-	self:draw_scene()
+	local gfx = G.graphics
+	local l = Layout.current()
+	self:prepare_scene()
+	local sx, sy = 1, 1
+	if self.pixelArt then
+		self.frameCanvas = self.frameCanvas or gfx.new_canvas(frameWidth, frameHeight)
+		sx, sy = frameWidth / l.width, frameHeight / l.height
+		gfx.set_canvas(self.frameCanvas)
+		gfx.clear(18, 16, 36, 255)
+		gfx.push()
+		gfx.scale(sx, sy)
+	end
+	self:draw_scene(l, sx, sy)
 	if self:scouting() then
-		Hud.intel(self, Layout.current())
+		Hud.intel(self, l)
 	elseif self.transition then
-		Transition.draw(self, Layout.current())
+		Transition.draw(self, l)
+	end
+	if self.pixelArt then
+		gfx.pop()
+		gfx.set_canvas()
+		gfx.set_color("white")
+		gfx.set_blend_mode("replace")
+		gfx.attach_shader("pixel.frag")
+		local film = not self.menu and (self.reel or self.farewell)
+		local fineStep = math.max(1, math.floor(l.ui + 0.5))
+		local step = film and fineStep or math.max(1, math.floor(2 * l.ui + 0.5))
+		gfx.send_uniform("detailScale", step / fineStep)
+		gfx.send_uniform("film", film and 1 or 0)
+		-- Clip the last cell at odd window sizes instead of stretching the grid.
+		gfx.send_uniform("columns", l.width / step)
+		gfx.send_uniform("rows", l.height / step)
+		gfx.draw_canvas(self.frameCanvas, 0, 0, 0, l.width, l.height)
+		gfx.attach_shader()
+		gfx.set_blend_mode("alpha")
 	end
 end
 

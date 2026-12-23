@@ -536,6 +536,12 @@ function Test.menu(self)
 		assert(cues.level == (before + i) % 5 and self.volume == music)
 		assert(G.save.get("options", "sound") == cues.level)
 	end
+	tap("down")
+	local pixels = self.pixelArt
+	tap("return")
+	assert(self.pixelArt ~= pixels and G.save.get("options", "pixelArt") == self.pixelArt)
+	tap("return")
+	assert(self.pixelArt == pixels and G.save.get("options", "pixelArt") == pixels)
 	tap("escape")
 	for _ = 1, 3 do
 		tap("down")
@@ -1312,6 +1318,104 @@ local function verify_scenario(map, crew)
 	assert(b.outcome == "Victory", map.name .. " stalled or lost")
 end
 
+function Test.sanctuaries(self)
+	self.effects = false
+	local maps = require("scenarios")
+	tap("2")
+	assert(self.menu == "scenarios")
+	for i = 2, 7 do
+		tap("down")
+	end
+	assert(self.selected == 7)
+	G.test.wait_frames(4)
+	tap("down")
+	assert(self.selected == 8)
+	G.test.wait_frames(4)
+	for i = 8, 7, -1 do
+		if i == 8 then
+			tap("return")
+		else
+			self:begin_stage(maps[i])
+		end
+		deploy(1, 2)
+		local b = self.battle
+		assert(b.arena == maps[i] and require("campaign").chapters[i - 1].maps[2] == b.arena)
+		Layout.focus(b:cell(13, i == 8 and 6 or 5), true)
+		G.test.wait_frames(6)
+		tap("f")
+		G.test.wait_frames(6)
+	end
+end
+
+function Test.objectives(self)
+	self.effects = false
+	local maps = require("scenarios")
+	local Campaign = require("campaign")
+	local Battle = require("battle")
+	assert(Campaign.arena(3, 2).flag and Campaign.arena(6, 2).home)
+	assert(Campaign.arena(5, 1).defense.rounds == 4 and not Campaign.arena(3, 3).defense)
+
+	self:begin_stage(maps[7])
+	deploy(1, 2)
+	local b = self.battle
+	local hero, friend, foe = b.units[1], b.units[2], b.units[3]
+	local flag, home = b.flag, b.home
+	b:relocate(hero, b:cell(12, 4))
+	Layout.focus(flag, true)
+	G.test.wait_frames(5)
+	assert(b:move(flag))
+	b:undo()
+	assert(b.flag == flag and not b.carrier)
+	assert(b:move(flag))
+	tap("space")
+	assert(not b.outcome and b.carrier == hero and not b.flag)
+	Layout.focus(hero.tile, true)
+	G.test.wait_frames(6)
+	b:relocate(hero, b:cell(13, 20))
+	b:inflict(foe, hero, hero.hp)
+	assert(b.flag == hero.tile and not b.carrier)
+	Layout.focus(b.flag, true)
+	G.test.wait_frames(6)
+	assert(b:move(b.flag))
+	tap("space")
+	assert(b.carrier == friend and not b.flag)
+	-- Let the enemy phase play out before the survivor runs home.
+	await_input(self)
+	assert(b.active == friend and b:move(home))
+	assert(not b.outcome)
+	tap("space")
+	assert(b.outcome == "Victory" and b.reason == "Flag returned")
+	G.test.wait_frames(6)
+
+	self:begin_stage(maps[2])
+	deploy(1, 2)
+	b = self.battle
+	local fort = b.stronghold
+	Layout.focus(fort, true)
+	G.test.wait_frames(8)
+	-- With no defenders, the enemy must ignore a tempting adjacent attack.
+	local attacker = b.units[3]
+	b:relocate(attacker, b:cell(12, 16))
+	b:relocate(b.active, b:cell(13, 16))
+	b.round = b.arena.defense.rounds
+	tap("space")
+	tap("space")
+	assert(b:plan() == fort)
+	await_input(self)
+	assert(b.outcome == "Defeat" and b.reason == "The fort was breached")
+	G.test.wait_frames(6)
+
+	-- No early award, even during the last enemy phase.
+	b = Battle.new(5, { { 1, 2 } }, maps[2])
+	for round = 1, b.arena.defense.rounds do
+		for i = 1, #b.units do
+			assert(not b.outcome and b.round == round)
+			b:finish()
+		end
+	end
+	assert(b.outcome == "Victory" and b.reason == "Fort held" and b.round == 5)
+end
+
 function Test.scenarios(self)
 	self.effects = false
 	local maps = require("scenarios")
@@ -1346,7 +1450,14 @@ function Test.scenarios(self)
 		G.test.wait_frames(3)
 		tap("f")
 		G.test.wait_frames(5)
-		if b.banner then
+		if b.flag or b.stronghold then
+			-- The full objective paths are exercised in Test.objectives.
+			for _, v in ipairs(b.units) do
+				if not v.ally then
+					b:inflict(b.active, v, v.hp)
+				end
+			end
+		elseif b.banner then
 			assert(not b.banner.blocked and not b.banner.unit)
 			b:relocate(b.active, b.banner)
 		else

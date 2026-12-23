@@ -23,7 +23,14 @@ first frame. Turning off **Battle & UI effects** skips the opening.
 On the main menu, **S** opens Campaign and **2** opens Solo run.
 
 **Esc** pauses play and opens the menu. Resume to pick up where you left off.
-**Options** saves music volume and the battle and interface effects setting. Use **Exit** to quit.
+**Options** saves both audio levels, battle and interface effects, and **Retro pixels**.
+Use **Exit** to quit.
+
+**Retro pixels** is on by default. At 1280 × 800 the shader groups broad
+surfaces into 2 × 2 blocks and preserves fine details such as lettering on
+a 1 × 1 grid. Films use the finer grid throughout, with lighter dithering
+and a wider palette. Turn this off to bypass the final pixel effect.
+This setting is independent of **Battle & UI effects**.
 
 The campaign has eight chapters of three battles. Visit the Brass Exchange
 between fights. After each boss squad, a short film introduces the next
@@ -36,8 +43,8 @@ chapter. Your heroes, specialists, upgrades and crowns carry over.
 | 3. Whiteout | Prism Foundry | Moonrail Viaduct | Frost Lancers at Frostbite Pass |
 | 4. The Glass Sea | Frostbite Pass | Roseglass Keep | Dune Court at Amber Oasis |
 | 5. City of Bells | Amber Oasis | Roseglass Keep | Praetorians at Aurelia |
-| 6. The Broken Crown | Iron Bastion | Frostbite Pass | Thorn Knights at Roseglass Keep |
-| 7. The Last Hymn | Starfall Cathedral | Aurelia | Iron Choir at Iron Bastion |
+| 6. The Broken Crown | Iron Bastion | Vesper Abbey | Thorn Knights at Roseglass Keep |
+| 7. The Last Hymn | Starfall Cathedral | The Drowned Vault | Iron Choir at Iron Bastion |
 | 8. The Sun Engine | Moonrail Viaduct | Starfall Cathedral | Solar Legion at Sun Engine |
 
 **First Bell** gives you a practice squad. Click the marked sigil to move,
@@ -82,22 +89,39 @@ Cathedral. Marked mission targets keep their original roles.
 ## Solo run
 
 Choose **Solo run** and select your first battlefield. Hover over a map or use
-the arrow keys to see its deployment point in mint and objectives in gold.
-Play all six maps in the order below, wrapping around to Amber Oasis after
-Starfall Cathedral if needed. Solo has no story scenes. The last win returns
+the arrow keys to preview the terrain and see the objective markers.
+Play all eight maps in the order below, wrapping around to Amber Oasis after
+The Drowned Vault if needed. Solo has no story scenes. The last win returns
 you to map selection and leaves campaign progress unchanged.
 
 | Battlefield | Grid | Objective |
 | --- | --- | --- |
 | Amber Oasis | 24×24 | Cross the dunes to secure the spring beside the palm grove. |
-| Frostbite Pass | 26×26 | Follow the switchbacks and take the summit beacon. |
+| Frostbite Pass | 26×26 | Keep the enemy out of the marked fort for five rounds. |
 | Aurelia | 31×31 | Cross the river and defeat the prefect in the imperial forum. |
 | Roseglass Keep | 24×24 | Cross the moat and breach two rings of walls to claim the throne. |
 | Iron Bastion | 26×26 | Destroy both long-range guns behind the staggered ramparts. |
 | Starfall Cathedral | 25×25 | Silence the three singers in the aisles and sanctuary. |
+| Vesper Abbey | 25×25 | Steal the flag from the bell court and carry it back through the cloister. |
+| The Drowned Vault | 23×23 | Cross two flooded channels to defeat the wardens on the island and east bank. |
 
-On flag maps, finish a turn on the flag or defeat all enemies. On target maps,
-look for gold stars beside enemy health bars. You can leave their escorts alive.
+## Battle objectives
+
+**Capture the flag** at Vesper Abbey or Moonrail Viaduct in chapter 3.
+End a hero’s turn on the gold flag, then end that hero’s turn at the mint
+diamond. Press **Space** to wait on either tile. The sentinel guards the
+flag until you take it, then the enemy hunts the carrier. If the carrier
+falls, another hero can pick up the flag where it dropped.
+
+**Hold the fort** at Frostbite Pass in Solo or chapter 4. Keep enemies off
+the fort with the floating mint shield for five full rounds. You can stand
+on it to block entry and heal, or intercept attackers farther up the pass.
+An enemy occupying it at the end of any action breaks the defense, even
+in the last round. The caravan at Amber Oasis in chapter 5 needs four rounds.
+
+Defeating all enemies also wins these missions. **Take the banner** still
+requires only one turn ending on the gold flag. On **target** maps, look
+for gold stars beside enemy health bars. You can leave their escorts alive.
 Press **F** to see the whole battlefield and **C** to return to the active hero.
 
 ## The Brass Exchange
@@ -405,7 +429,7 @@ market rerolls, solo deployment, dialogue substitutions and a full wipe.
 Capture frames 68, 79, 88, 104 and 115 with a 150-frame budget.
 
 The **classes** scenario exercises recruitment pages, class actions, and targeting.
-The **synergies** scenario compares the five pairs with and without their bonuses on all six solo maps.
+The **synergies** scenario compares the five pairs with and without their bonuses on all eight solo maps.
 The **company** scenario hires two heroes, checks campaign spawns, deploys
 four, cycles through them, lands a critical hit and checks two farewells.
 Capture frames 22, 43, 67 and 152 with a 250-frame budget.
@@ -424,7 +448,8 @@ and checks that disabling effects clears the particles. Allow 180 frames.
 The **camera** test checks acceleration, coasting, cursor anchoring, zoom recall,
 unit tracking and selecting a tile in motion. The **brass** test covers hover, press, release, drag cancellation, drafting,
 turn controls and purchases. The **scenarios** test checks the selector, connectivity, victory conditions and
-the full six-battle Solo run. The **skills** scenario checks pairings, recruitment, stacking, combat and retries.
+the full eight-battle Solo run. The **objectives** test checks flag pickup, undo, recovery, return and fort defense. Allow 400 frames.
+The **sanctuaries** test previews both new maps and checks their campaign slots. The **skills** scenario checks pairings, recruitment, stacking, combat and retries.
 The **bosses** scenario checks captain powers, victory rules, retries and chapter selection.
 The **interludes** scenario samples chapter films, conversations and the epilogue.
 **dialogue** checks advancing with the keyboard and mouse, pausing, resuming

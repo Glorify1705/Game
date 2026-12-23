@@ -19,6 +19,7 @@ local function rows(g)
 			},
 			{ "effects", "Battle & UI effects", g.effects and "On" or "Off" },
 			{ "sound", "Sound effects", Cues.level == 0 and "Muted" or Cues.level * 25 .. "%" },
+			{ "pixels", "Retro pixels", g.pixelArt and "On" or "Off" },
 			{ "back", "Back" },
 		}
 	elseif g.menu == "credits" then
@@ -40,7 +41,7 @@ local function rows(g)
 	end
 	local list = {
 		{ "campaign", "Campaign", "Story   /   Eight chapters" },
-		{ "scenarios", "Solo run", "Solo   /   Six battles" },
+		{ "scenarios", "Solo run", "Solo   /   " .. #Scenarios .. " battles" },
 		{ "options", "Options" },
 		{ "credits", "Credits" },
 		{ "exit", "Exit" },
@@ -54,12 +55,13 @@ local function rows(g)
 	return list
 end
 
+local function compact(g)
+	return g.menu == "chapters" or g.menu == "scenarios"
+end
+
 local function row_y(g, i)
-	if g.menu == "chapters" then
+	if compact(g) then
 		return 241 + (i - 1) * 48
-	end
-	if g.menu == "scenarios" then
-		return 246 + (i - 1) * 58
 	end
 	if g.menu == "main" then
 		return 253 + (i - 1) * 60
@@ -101,7 +103,7 @@ function Menu.update(g, click, dt)
 	local pointed
 	if x >= 105 and x < 632 then
 		for i in ipairs(list) do
-			if y >= row_y(g, i) and y < row_y(g, i) + (g.menu == "chapters" and 44 or 55) then
+			if y >= row_y(g, i) and y < row_y(g, i) + (compact(g) and 44 or 55) then
 				pointed = i
 			end
 		end
@@ -201,6 +203,9 @@ function Menu.update(g, click, dt)
 	elseif action == "sound" then
 		Cues.volume((Cues.level + 1) % 5)
 		G.save.set("options", "sound", Cues.level)
+	elseif action == "pixels" then
+		g.pixelArt = not g.pixelArt
+		G.save.set("options", "pixelArt", g.pixelArt)
 	elseif action == "effects" then
 		g.effects = not g.effects
 		G.save.set("options", "effects", g.effects)
@@ -231,7 +236,7 @@ local function preview(g, map)
 	end
 	local w = 226 / map.size
 	Brass.frame(692, 125, 542, 539)
-	text("SOLO RUN   /   CHOOSE YOUR FIRST BATTLE", 963, 158, 21, gold, "center")
+	text("SOLO RUN   /   " .. string.upper(map.region), 963, 158, 21, gold, "center")
 	Brass.title(map.name, 963, 193, 42, ivory, "center", 465)
 	for _, p in ipairs(previews[map]) do
 		P.gem(963 + p[1] * w, 395 + p[2] * w / 2, w + 0.4, w / 2 + 0.2, p[3])
@@ -241,16 +246,27 @@ local function preview(g, map)
 		P.gem(x, y, 12, 10, ink)
 		P.star(x, y, 8, color)
 	end
-	point(map.heroes[1], mint)
+	if not map.flag and not map.defense then
+		point(map.heroes[1], mint)
+	end
 
-	if map.banner then
+	if map.defense then
+		point(map.forts[map.defense.fort], mint)
+	elseif map.flag then
+		point(map.home, mint)
+		point(map.flag, gold)
+	elseif map.banner then
 		point(map.banner, gold)
 	end
 	for i in pairs(map.targets or {}) do
 		point(map.guards[i], gold)
 	end
-	text(map.objective, 963, 550, 28, gold, "center")
-	text("Mint   Deployment    /    Gold   Objective", 963, 606, 18, ivory, "center")
+	text(map.objective, 963, 532, 28, gold, "center")
+	Brass.title(map.tip, 963, 573, 20, ivory, "center", 478)
+	local legend = map.defense and "Mint   Fort to protect"
+		or map.flag and "Mint   Home base    /    Gold   Flag"
+		or "Mint   Deployment    /    Gold   Objective"
+	text(legend, 963, 616, 18, ivory, "center")
 end
 
 -- Measure prefixes once so individually animated letters retain the font's kerning.
@@ -346,8 +362,8 @@ local function draw_panel(g, t, panel, hints)
 			text(s, 109, 260 + 39 * (i - 1), 22, (i == 1 or i == 3 or i == 7) and gold or ivory)
 		end
 	elseif g.menu == "options" then
-		Brass.key("M", 109, 550, gold, "Toggle music during play")
-		text("Settings are saved automatically.", 109, 590, 22, muted)
+		Brass.key("M", 109, 605, gold, "Toggle music during play")
+		text("Settings are saved automatically.", 109, 639, 22, muted)
 	end
 	local list = rows(g)
 	for i, row in ipairs(list) do
@@ -370,12 +386,12 @@ local function draw_panel(g, t, panel, hints)
 				105,
 				y,
 				527,
-				g.menu == "chapters" and 42 or 51,
+				compact(g) and 42 or 51,
 				hot,
 				active and "mint",
 				locked
 			)
-			if g.menu == "chapters" then
+			if compact(g) then
 				y = y - 5
 			end
 			jewel(133, y + 25, active)

@@ -31,7 +31,13 @@ function Terrain.surface(p, y)
 	local k = p.kind
 	local seed = (p.c * 97 + p.r * 53) % 13
 	local color = colors[k] or p.color
-	if p.theme == "glass" and k == "road" then
+	if p.theme == "crypt" and k == "road" then
+		color = 0x716379
+	elseif p.theme == "abbey" and k == "road" then
+		color = 0xdfc99f
+	elseif p.theme == "castle" and k == "road" then
+		color = 0xa73d52
+	elseif p.theme == "glass" and k == "road" then
 		color = 0x992854
 	end
 	if p.theme == "city" and k == "road" then
@@ -42,7 +48,18 @@ function Terrain.surface(p, y)
 	end
 	gem(x, y, 62, 31, color)
 	P.edge(x, y, 59, 29, 0x372948, 50)
-	if p.theme == "glass" and (k == "road" or k == "plain") then
+	if p.theme == "crypt" and (k == "plain" or k == "road") then
+		P.edge(x, y, 53, 26, 0x25253d, 165)
+		if k == "road" then
+			P.edge(x, y, 43, 21, 0xc49e78)
+			gem(x, y, 9, 4, 0x88ffeb)
+		end
+	elseif (p.theme == "abbey" or p.theme == "castle") and k == "road" then
+		local trim = p.theme == "abbey" and 0x428679 or gold
+		P.edge(x, y, 51, 25, trim)
+		gem(x, y, 15, 7, trim)
+		gem(x, y, 7, 3, 0xffedbe)
+	elseif p.theme == "glass" and (k == "road" or k == "plain") then
 		P.edge(x, y, 53, 26, k == "road" and gold or 0xb996c3)
 		if (p.c + p.r) % 2 == 0 then
 			gem(x, y, 13, 7, k == "road" and gold or 0xbb96ce)

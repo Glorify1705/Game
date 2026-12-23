@@ -612,6 +612,11 @@ local function hint(game)
 	if goal then
 		return tip, GOLD
 	end
+	if u.tile == b.flag then
+		return "Wait here to take the flag", GOLD
+	elseif u == b.carrier and u.tile == b.home then
+		return "Wait here to return the flag", MINT
+	end
 	if u.tile == b.banner then
 		return "Wait here to take the flag", GOLD
 	end
@@ -628,6 +633,13 @@ local function hint(game)
 				RED
 		end
 		return prefix .. "Out of range", MUTED
+	end
+	if p and p == b.stronghold then
+		return "Keep enemies off this fort", MINT
+	elseif p and p == b.flag then
+		return "End a turn here to take the flag", GOLD
+	elseif p and p == b.home then
+		return "Bring the flag here and wait", MINT
 	end
 	if p and p.tower then
 		return p.landmark and "Obstacle  /  Blocks movement" or "Aether pylon  /  Blocks movement",
@@ -690,15 +702,15 @@ function Hud.draw(game, layout)
 	Brass.title(b.arena.name, 101, 40, 38, CREAM, nil, 307)
 	local progress = game.scenario and (game.leg .. " / " .. #Maps)
 		or ("Ch " .. game.stage .. "   /   " .. game.encounter .. " of 3")
-	Brass.title(
-		progress .. "   /   " .. (b.arena.objective or "Defeat the guardians"),
-		640,
-		24,
-		24,
-		CREAM,
-		"center",
-		405
-	)
+	local objective = b.arena.objective or "Defeat the guardians"
+	if b.stronghold then
+		objective = objective .. "   " .. b.round .. "/" .. b.arena.defense.rounds
+	elseif b.carrier then
+		objective = b.carrier.name .. "   /   Return to beacon"
+	elseif b.flag and b.flag ~= b.flagStart then
+		objective = "Recover the flag"
+	end
+	Brass.title(progress .. "   /   " .. objective, 640, 24, 24, CREAM, "center", 405)
 	for i = 1, b.enemies do
 		local x = 640 + (i - (b.enemies + 1) / 2) * 26
 		gem(x, 65, 9, 7, 0x73425a)
@@ -872,7 +884,7 @@ function Hud.draw(game, layout)
 		)
 		text(
 			wiped and "Fallen   /   " .. game.run:memorial()
-				or b.arena.name .. "   /   Round " .. b.round,
+				or (b.reason or b.arena.name) .. "   /   Round " .. b.round,
 			640,
 			390,
 			22,

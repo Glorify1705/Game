@@ -132,23 +132,28 @@ function Prologue.finished(game, dt)
 	game.reel = game.reel + dt
 	return game.reel >= (game.stage == 1 and #shots * duration or duration)
 end
-function Prologue.draw(game, l)
+function Prologue.prepare(game)
 	local t = game.reel
 	local stage = game.stage
-	local shot = interludes[stage] or shots[math.floor(t / duration) + 1]
+
 	local offset = ({ 0, 0, 24, 0, 24, 6, 12, 18, 0 })[stage]
 	if stage ~= 2 and stage ~= 4 then
 		if not game.vault then
-			game.vault = gfx.new_canvas(640, 300)
+			game.vault = gfx.new_canvas(1280, 600)
 		end
 		gfx.set_canvas(game.vault)
 		gfx.set_blend_mode("replace")
 		gfx.attach_shader("reliquary.frag")
 		gfx.send_uniform("reel", t + offset)
-		P.rect(0, 0, 640, 300, 0xffffff)
+		P.rect(0, 0, 1280, 600, 0xffffff)
 		gfx.attach_shader()
 		gfx.set_canvas()
 	end
+end
+
+function Prologue.draw(game, l)
+	local t, stage = game.reel, game.stage
+	local shot = interludes[stage] or shots[math.floor(t / duration) + 1]
 	gfx.set_blend_mode("alpha")
 	P.rect(0, 0, l.width, l.height, 0x070611)
 	gfx.push()
