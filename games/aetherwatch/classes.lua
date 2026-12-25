@@ -3,6 +3,14 @@ local function ability(name, help, cd, friendly)
 	return { name = name, help = help, cd = cd, friendly = friendly }
 end
 local kits = {
+	lance = {
+		ability("Skewer", "Strike an adjacent foe. Hit the foe directly behind for 3.", 2),
+		ability("Relief", "Swap places with an adjacent ally.", 2, true),
+	},
+	mage = {
+		ability("Disrupt", "Cancel the next attack. The enemy can still move.", 3),
+		ability("Arc Ward", "Block 3 damage from the next hit this round.", 2, true),
+	},
 	monk = {
 		ability("Flurry", "Hit twice. Bonuses apply once.", 2),
 		ability("Dragon Palm", "Push 2 tiles. Collision deals 2 extra damage.", 2),
@@ -119,6 +127,16 @@ function Classes.valid(b, i, v)
 		return false
 	end
 	local d = distance(u.tile, v.tile)
+	if u.kind == "lance" then
+		return d == 1
+			and (
+				(i == 1 and not v.ally)
+				or (i == 2 and v.ally and math.abs(u.tile.z - v.tile.z) <= 1)
+			)
+	elseif u.kind == "mage" then
+		return d <= u.range
+			and ((i == 1 and not v.ally and not v.disrupted) or (i == 2 and v.ally and not v.ward))
+	end
 	if u.kit[i].friendly then
 		if not v.ally or d > u.range then
 			return false
@@ -146,11 +164,24 @@ function Classes.valid(b, i, v)
 	return d <= u.range
 end
 
+local function behind(b, u, v)
+	local p = b:cell(2 * v.tile.c - u.tile.c, 2 * v.tile.r - u.tile.r)
+	return p and p.unit and not p.unit.ally and p.unit
+end
+
 function Classes.preview(b, i, v)
 	if not Classes.valid(b, i, v) then
 		return
 	end
 	local u = b.active
+	if u.kind == "lance" then
+		if i == 2 then
+			return "Swap places"
+		end
+		return b:damage(u, v) .. (behind(b, u, v) and " + 3 behind" or " damage")
+	elseif u.kind == "mage" then
+		return i == 1 and "Move only" or "Block 3"
+	end
 	if u.kind == "chrono" then
 		if i == 3 then
 			return "Rewind +" .. math.min(4, math.max(0, v.startHP - v.hp)) .. " HP"
@@ -239,6 +270,7 @@ function Classes.round(b)
 	end
 	for i = 1, b.allies do
 		local u = b.units[i]
+		u.ward = nil
 		u.start = u.tile
 	end
 end
@@ -281,7 +313,27 @@ function Classes.cast(b, i, v)
 	end
 	local u = b.active
 	u.cooldowns[i] = b.round + u.kit[i].cd
-	if u.kind == "monk" then
+	if u.kind == "lance" then
+		if i == 1 then
+			local second = behind(b, u, v)
+			note(b, v, "-" .. b:strike(v))
+			if second then
+				hit(b, u, second, 3)
+			end
+		else
+			u.tile, v.tile = v.tile, u.tile
+			u.tile.unit, v.tile.unit = u, v
+			note(b, v, "Relief")
+		end
+	elseif u.kind == "mage" then
+		if i == 1 then
+			v.disrupted = true
+			note(b, v, "Disrupted")
+		else
+			v.ward = true
+			note(b, v, "Arc Ward")
+		end
+	elseif u.kind == "monk" then
 		note(b, v, "-" .. b:strike(v))
 		if v.hp > 0 then
 			if i == 1 then

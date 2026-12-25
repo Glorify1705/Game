@@ -72,12 +72,25 @@ local function draft_buttons(d)
 			h = 54,
 			action = "back",
 			key = "Z",
-			label = "Market",
+			label = "Exchange",
 		},
 	}
 end
 
+local hireButtons = {
+	{ action = "cancel", key = "Esc", label = "Cancel", x = 399 },
+	{ action = "hire", key = "Enter", label = "Hire", x = 651 },
+}
+
 function Hud.draft_button(d, x, y)
+	if d.recruit then
+		for _, btn in ipairs(hireButtons) do
+			if x >= btn.x and x < btn.x + 230 and y >= 451 and y < 511 then
+				return btn.action
+			end
+		end
+		return nil
+	end
 	for i = 1 + (d.page - 1) * 6, math.min(#d.heroes, d.page * 6) do
 		local cx, cy = card_pos(i)
 		if x >= cx and x < cx + 356 and y >= cy and y < cy + 156 then
@@ -138,6 +151,7 @@ function Hud.draft(d, layout, hot, time)
 	crest(123, 94)
 	text("A E T H E R W A T C H    /    " .. d.arena.name, 171, 61, 19, GOLD)
 	Brass.title("Field company", 169, 79, 41, CREAM)
+	Brass.title(d.run.cash .. " crowns", 484, 92, 23, GOLD)
 	local formation = Monsters.formation(d.arena)
 	if formation then
 		local x = 863
@@ -180,8 +194,9 @@ function Hud.draft(d, layout, hot, time)
 		local x, y = card_pos(i)
 		local owner = d:slot(i)
 		local disabled = d:disabled(i)
+		local offer = d:offer(i)
 		local accent = owner == 1 and MINT or owner and GOLD or hot == i and CREAM or MUTED
-		local style = owner == 1 and "mint" or owner and "gold" or "card"
+		local style = owner == 1 and "mint" or (owner or offer) and "gold" or "card"
 		Brass.button("draft/" .. i, x, y, 356, 156, hot == i, style, disabled)
 		P.glow(x + 58, y + 77, 58, 70, accent, 55)
 		P.oval(x + 57, y + 125, 39, 9, 0x0e1122)
@@ -193,14 +208,25 @@ function Hud.draft(d, layout, hot, time)
 			Brass.title("Fallen in battle", x + 115, y + 80, 22, RED)
 			Brass.title(d.run.fallen[i], x + 115, y + 108, 19, MUTED, nil, 210)
 		else
-			Brass.title(hero.name, x + 115, y + 8, 33, CREAM)
+			Brass.title(hero.name, x + 115, y + 8, 33, CREAM, nil, offer and 110 or 143)
 			local element = Elements.of(hero.kind)
 			Brass.title(hero.role, x + 116, y + 46, 21, MUTED)
 			Brass.title(element, x + 328, y + 46, 20, Elements.color[element], "right")
 			if owner then
 				Brass.title("#" .. owner, x + 335, y + 16, 23, accent, "right")
+			elseif offer then
+				Brass.title(
+					"Hire / " .. offer.price .. " crowns",
+					x + 338,
+					y + 17,
+					18,
+					disabled and RED or GOLD,
+					"right",
+					108
+				)
+				Brass.key(Loadout.key(i):upper(), x + 16, y + 12, GOLD)
 			elseif not d.run.owned[i] then
-				Brass.title("Hire", x + 335, y + 16, 21, GOLD, "right")
+				Brass.title("Off duty", x + 335, y + 16, 19, MUTED, "right")
 			else
 				Brass.key(Loadout.key(i):upper(), x + 336, y + 16, accent, nil, "right")
 			end
@@ -240,14 +266,29 @@ function Hud.draft(d, layout, hot, time)
 		Brass.title((picks[2] and "BOND   /   " or "PREVIEW   /   ") .. bond[1], 96, 556, 23, GOLD)
 		text(bond[2], 96, 587, 21, CREAM)
 	else
-		text(
-			last and "Deploy alone or return to the market."
-				or count == 0 and "Choose a leader, then hover a partner to preview their bond."
-				or "Choose a partner to unlock a bond.",
+		local hires = {}
+		for _, card in ipairs(d.run.stock) do
+			if card.hero and not card.sold and not d.run.fallen[card.hero] then
+				table.insert(
+					hires,
+					"[" .. Loadout.key(card.hero):upper() .. "] " .. d.heroes[card.hero].name
+				)
+			end
+		end
+		local guide = last and "Deploy alone or hire a partner."
+			or count == 0 and "Pick a leader, then hover a partner to preview their bond."
+			or "Choose a partner to unlock a bond."
+		Brass.title(guide, 96, 556, 22, CREAM, nil, 620)
+		Brass.title(
+			#hires > 0
+					and "Hire   /   " .. table.concat(hires, "     ") .. "     /     Click a gold card or press its key"
+				or "Visit the Exchange for new offers.",
 			96,
-			568,
-			23,
-			MUTED
+			587,
+			20,
+			GOLD,
+			nil,
+			620
 		)
 	end
 	local links = Classes.links(picks)
@@ -293,12 +334,60 @@ function Hud.draft(d, layout, hot, time)
 		end
 	end
 	local kit = d.heroes[hot] and Classes.kits[d.heroes[hot].kind]
-	local tip = d.heroes[hot] and Classes.offer(hot, d.run)
+	local offer = d:offer(hot)
+	local tip = hot == "back" and "Hire heroes, recruit specialists or upgrade your company."
+		or offer and (offer.price > d.run.cash and "Not enough crowns to hire " .. d.heroes[hot].name or "Click to hire " .. d.heroes[hot].name .. " for " .. offer.price .. " crowns")
+		or d.heroes[hot] and not d.run.owned[hot] and not d.run.fallen[hot] and "Off duty   /   Refresh offers at the Exchange with R"
+		or d.heroes[hot] and Classes.offer(hot, d.run)
 		or kit and kit[1].name .. "   /   " .. kit[1].help
 		or d.arena.story
 	Brass.title(tip, 96, 709, 21, MUTED, nil, 640)
 	Brass.key("K", 757, 706, GOLD, "Party synergies")
-	Brass.key("Enter", 1182, 706, MINT, "Confirm", "right")
+	Brass.key("Enter", 1182, 706, MINT, "Deploy", "right")
+	if d.recruit then
+		local hero = d.heroes[d.recruit]
+		local price = d:offer(d.recruit).price
+		rect(
+			-layout.margin / layout.ui,
+			-layout.footer / (2 * layout.ui),
+			layout.width / layout.ui,
+			layout.height / layout.ui,
+			INK,
+			191
+		)
+		frame(350, 247, 580, 306)
+		Brass.title("Hire " .. hero.name .. "?", 640, 281, 39, CREAM, "center")
+		Brass.title(
+			price .. " crowns   /   " .. (d.run.cash - price) .. " left after hiring",
+			640,
+			345,
+			25,
+			GOLD,
+			"center"
+		)
+		Brass.title(
+			count < Loadout.limit and "Joins your roster and this squad."
+				or "Squad full. Joins your reserves.",
+			640,
+			392,
+			22,
+			MINT,
+			"center"
+		)
+		for _, btn in ipairs(hireButtons) do
+			Brass.button(
+				"draft/" .. btn.action,
+				btn.x,
+				451,
+				230,
+				60,
+				hot == btn.action,
+				btn.action == "hire" and "mint" or "card"
+			)
+			Brass.key(btn.key, btn.x + 115, 467, CREAM, btn.label, "center")
+			gfx.pop()
+		end
+	end
 	gfx.pop()
 end
 
@@ -436,7 +525,7 @@ function Hud.skills(g, l)
 	y = y + 46
 	if #g.crew == 0 then
 		Brass.title(
-			"Open a support pack at the market to recruit a specialist.",
+			"Use a Guild charter at the Exchange to recruit a specialist.",
 			98,
 			y + 15,
 			24,
@@ -744,6 +833,23 @@ function Hud.draw(game, layout)
 	if u.kit and game:ready() and not game.shopping then
 		abilities(game)
 	end
+	if game.forecast and game:ready() then
+		local f = game.forecast
+		local action = f.breach and "Breach fort"
+			or f.target and (f.target.name .. "   /   " .. f.damage .. " damage")
+			or f.goal == f.enemy.tile and "Hold position"
+			or "Move only"
+		rect(754, 642, 498, 44, INK, 238)
+		Brass.title(
+			"Forecast   /   " .. f.enemy.name .. "   /   " .. action,
+			1003,
+			650,
+			21,
+			(f.breach or f.target) and RED or GOLD,
+			"center",
+			478
+		)
+	end
 	local start, width = -layout.margin / layout.ui, layout.width / layout.ui
 	Brass.gradient(start, 696, width, 104, 0x302840, 0x101122)
 	Brass.rule(start, 695, width)
@@ -843,7 +949,8 @@ function Hud.draw(game, layout)
 	gfx.pop()
 	if b.outcome then
 		local f = game.effects and math.min(1, game.outcome_time / 0.36) or 1
-		G.effects.transition("fade", f * (2 - f), 19, 19, 41, 145)
+		-- The pixel canvas already scales window coordinates to the render target.
+		rect(0, 0, layout.width, layout.height, 0x131329, 145 * f * (2 - f) + 0.5)
 		gfx.push()
 		gfx.translate(layout.margin, layout.footer / 2)
 		gfx.scale(layout.ui, layout.ui)

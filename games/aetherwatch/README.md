@@ -26,10 +26,10 @@ On the main menu, **S** opens Campaign and **2** opens Solo run.
 **Options** saves both audio levels, battle and interface effects, and **Retro pixels**.
 Use **Exit** to quit.
 
-**Retro pixels** is on by default. At 1280 × 800 the shader groups broad
-surfaces into 2 × 2 blocks and preserves fine details such as lettering on
-a 1 × 1 grid. Films use the finer grid throughout, with lighter dithering
-and a wider palette. Turn this off to bypass the final pixel effect.
+**Retro pixels** is on by default. The skyline renders at 640 × 400.
+The battlefield, menus, HUD and films use 1280 × 800 to keep letters and
+fine details legible. Nearest-neighbor scaling preserves hard edges and
+the original colors without dithering. Turn it off to draw directly to the window.
 This setting is independent of **Battle & UI effects**.
 
 The campaign has eight chapters of three battles. Visit the Brass Exchange
@@ -130,16 +130,12 @@ Start with Vela, Orin and 8 crowns. Visit the market before each battle
 except the guided drill. Each win before the finale pays 5 crowns plus
 1 per 5 saved, up to 2 extra. Unspent crowns and purchases last the entire run.
 
-- Click an offer or press **1–4**. Hire a hero for 4 crowns to unlock more pairings.
-- A **Guild pack** costs 4 crowns. Keep one of three random specialists.
-  Your company can hold three. A **Forge pack** costs 5 crowns and lets you
-  choose one of three upgrades. Stack attack, movement, health, range or rear
-  damage, or invest in victory income or starting town gold.
-- Press **R** to refresh stock for 2 crowns. Surviving heroes stay on your roster.
-  Forge packs fill spare slots when heroes or specialist slots run out.
-- Press **Enter** to open the loadout. Click two to four owned heroes.
-  **Tab** changes pages. **1–9**, **0** and **X** select heroes directly. **Z** returns to the market and **Enter** deploys the squad.
-  Returning to the market preserves purchases and unsold offers.
+- **Heroes** cost 4 crowns. Click a hero at the Exchange or press **1–4** to buy the corresponding offer. Hired heroes join your roster for the run.
+- A **Guild charter** costs 4 crowns. Pick one of three random specialists. Their passive effect takes no hero slot. Deploy either named hero for the extra effect. You can keep three specialists.
+- A **Forge order** costs 5 crowns. Pick one of three random upgrades to improve your company or its income for the run. Forge orders fill spare offer slots.
+- Press **R** to refresh offers for 2 crowns. Refreshing replaces the available hires on both screens.
+- Press **Enter** to open **Field company**. Select two to four heroes. Click a gold hire card or press the listed shortcut and confirm to hire directly. The recruit joins the squad if there is room. **Off duty** heroes are outside the current offers.
+- **Tab** changes pages. **1–9**, **0** and **X** select heroes directly. **Z** returns to the Exchange and **Enter** deploys the squad. Returning preserves your picks and purchases.
 - Vela and Orin start unlocked. Hire two more heroes to field four from
   the first market. The tutorial keeps its fixed pair.
 - Each hero after the second adds 25% of base enemy HP, rounded to the nearest
@@ -162,11 +158,18 @@ except the guided drill. Each win before the finale pays 5 crowns plus
 
 ## Class actions
 
+See the [game design document](../../design/Aetherwatch/Aetherwatch.md) for the command experiments.
+After the opening drill, hover an enemy to forecast its action on the current board.
+Gold dots indicate its destination. A red outline marks the likely target.
+Earlier actions in the enemy phase can change a forecast.
+
 Click an ability or press **1–3** in battle, then click a highlighted unit.
 Hover to preview the effect. **Esc**, **Z** or right-click cancels targeting.
 Each cast ends the hero's turn. A cooldown of two rounds means a technique
 used in round one is ready again in round three.
 
+- **Vela** uses Skewer to strike an adjacent enemy and deal 3 damage to a second foe directly behind it. Relief swaps her with an adjacent ally. Both recharge in two rounds.
+- **Orin** uses Disrupt to prevent a foe’s next attack. It can still move and breach a fort. Arc Ward blocks up to 3 damage from the next hit on himself or an ally this round. Disrupt recharges in three rounds and Arc Ward in two.
 - **Jin** hits twice with Flurry. Dragon Palm pushes a foe two tiles and
   deals 2 extra damage on collision. Half health or lower grants +2 damage.
 - **Rue** heals 4 HP with Restorative Flask. Volatile Mixture splashes
@@ -343,7 +346,7 @@ five pitches without using the battle random number generator. Run the
 `combat_audio` scenario to check weapon assignments and exercise every sound.
 
 **Options → Sound effects** sets a separate saved volume for weapons, steps,
-buttons, packs and battle calls. It starts at 50% and cycles in 25% steps,
+buttons, offers and battle calls. It starts at 50% and cycles in 25% steps,
 including mute. The music volume is independent.
 
 Enabled buttons tick once on pointer entry or keyboard navigation. Purchases
@@ -371,13 +374,13 @@ release over the same control to activate it. Drag away before releasing to
 cancel. Board tiles still respond on press. Keyboard shortcuts act immediately.
 
 A brass curtain closes between the battlefield and the market. Cards unfold
-when you open a pack. Wait for the reveal before choosing a card. Input
+when you open a charter or order. Wait for the reveal before choosing a card. Input
 during these transitions is ignored, so a double click cannot buy and select
-a booster in one motion.
+a reward in one motion.
 
-**Options → Battle & UI effects** switches off curtains, fades, pack reveals,
+**Options → Battle & UI effects** switches off curtains, fades, offer reveals,
 button motion, glints, gear rotation and interface ticks, latches and confirmations.
-Battle calls, weapon sounds and the booster reveal remain audible. Focus and
+Battle calls, weapon sounds and the offer reveal remain audible. Focus and
 pressed colors remain visible.
 
 ## Typography
@@ -453,7 +456,7 @@ The **sanctuaries** test previews both new maps and checks their campaign slots.
 The **bosses** scenario checks captain powers, victory rules, retries and chapter selection.
 The **interludes** scenario samples chapter films, conversations and the epilogue.
 **dialogue** checks advancing with the keyboard and mouse, pausing, resuming
-and entering the tutorial. **transitions** exercises pack reveals, deployment,
+and entering the tutorial. **transitions** exercises offer reveals, deployment,
 victory and duplicate inputs during animations. **retry_transition** checks
 rerolls, hiring, defeat and redeploying the last reserve. Allow 350 frames.
 
@@ -476,7 +479,7 @@ scenario checks the Switch button and board clicks across three window sizes. Th
 Use **windup** with 110 frames to test the startup animation and skipping.
 Capture frames 1, 28, 40, 54, 67 and 84 to inspect the sequence.
 
-Use **draft** for hiring, pack choices, rerolls and loadout checks. The **menu**
+Use **orders** for starter commands and forecasts, **recruitment** for Field company hiring and **draft** for Exchange hiring, reward choices, rerolls and loadout checks. The **menu**
 and **arenas** scenarios check navigation and connectivity. The **terrain** and
 **market** tests cover movement, combat bonuses, purchases and zoom. **run**
 plays through the campaign with accelerated combat. **campaign** plays the

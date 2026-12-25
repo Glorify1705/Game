@@ -69,9 +69,25 @@ function Loadout:slot(id)
 	end
 end
 
+-- Both screens use the same stock, including prices, rerolls and sold offers.
+function Loadout:offer(id)
+	if not id or self.run.owned[id] or self.run.fallen[id] then
+		return
+	end
+	for i, card in ipairs(self.run.stock) do
+		if card.hero == id and not card.sold then
+			return card, i
+		end
+	end
+end
+
 function Loadout:disabled(id)
 	if type(id) == "number" then
-		return not self.run.owned[id] or not self:slot(id) and #self.picks >= Loadout.limit
+		if not self.run.owned[id] then
+			local offer = self:offer(id)
+			return not offer or offer.price > self.run.cash
+		end
+		return not self:slot(id) and #self.picks >= Loadout.limit
 	end
 	return id == "confirm" and (#self.picks == 0 or #self.picks == 1 and self.run:survivors() ~= 1)
 end

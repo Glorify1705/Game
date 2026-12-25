@@ -1,0 +1,13 @@
+filters:
+  and:
+    - 'file.inFolder("Aetherwatch/Commands")'
+views:
+  - type: table
+    name: Starter commands
+    order:
+      - file.name
+      - hero
+      - target
+      - cooldown
+      - effect
+      - status

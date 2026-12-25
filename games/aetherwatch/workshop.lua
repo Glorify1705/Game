@@ -39,8 +39,15 @@ local function items(run)
 			label = "Reroll   /   2 crowns",
 			disabled = run.cash < 2,
 		}
-		buttons[6] =
-			{ id = "draft", x = 876, y = 645, w = 308, h = 62, key = "Enter", label = "Loadout" }
+		buttons[6] = {
+			id = "draft",
+			x = 876,
+			y = 645,
+			w = 308,
+			h = 62,
+			key = "Enter",
+			label = "Field company",
+		}
 	end
 	return buttons
 end
@@ -158,11 +165,20 @@ local function draw_card(g, b)
 	else
 		seal(x, y + 122 + math.sin(g.time * 2 + b.id) * 3, g.time, color, not pack)
 	end
-	line(person and person.name or c.name or (c.support and "Guild pack" or "Forge pack"), 205, 31)
+	line(
+		person and person.name or c.name or (c.support and "Guild charter" or "Forge order"),
+		205,
+		31
+	)
 	if pack then
 		line(c.base, 248, 23, color)
 		if c.match then
-			line(Heroes[c.match[1]].name .. " or " .. Heroes[c.match[2]].name, 289, 20, gold)
+			line(
+				"Deploy " .. Heroes[c.match[1]].name .. " or " .. Heroes[c.match[2]].name,
+				289,
+				20,
+				gold
+			)
 			line(c.extra, 318, 21)
 		else
 			line(
@@ -178,7 +194,7 @@ local function draw_card(g, b)
 		line(
 			hero
 					and (hero.role .. (Classes.kits[hero.kind] and " / " .. Classes.kits[hero.kind][1].name or ""))
-				or (c.support and "Pick 1 of 3 specialists" or "Pick 1 of 3 upgrades"),
+				or (c.support and "3 random specialists" or "3 random upgrades"),
 			243,
 			20,
 			color
@@ -197,10 +213,13 @@ local function draw_card(g, b)
 				17,
 				muted
 			)
+		else
+			line(c.support and "Choose 1, no squad slot" or "Choose 1 for this run", 270, 18, cream)
 		end
 		Brass.rule(b.x + 18, y + 302, b.w - 36)
 		line(
-			c.sold and "Sold" or c.price .. " crowns",
+			c.sold and (hero and "Hired" or "Claimed")
+				or (hero and "Hire" or "Open") .. " / " .. c.price .. " crowns",
 			312,
 			26,
 			c.sold and muted or b.disabled and 0xff968a or gold
@@ -227,7 +246,14 @@ function Workshop.draw(g, l)
 				or "BATTLE " .. g.encounter .. " OF 3"
 			)
 	Brass.title(progress .. "   /   " .. g.draft.arena.name, 96, 68, 22, mint, nil, 745)
-	Brass.title(run.pack and "Choose one to keep" or "The Brass Exchange", 94, 96, 48, cream)
+	Brass.title(
+		run.pack and (run.pack[1].stat and "Choose one upgrade" or "Choose one specialist")
+			or "The Brass Exchange",
+		94,
+		96,
+		48,
+		cream
+	)
 	if g.arena.boss then
 		Brass.title(g.arena.boss.tip, 1180, 56, 18, mint, "right", 469)
 	end
@@ -262,7 +288,13 @@ function Workshop.draw(g, l)
 		gfx.pop()
 		gfx.pop()
 	end
-	Brass.title("Company   /   " .. #run.crew .. " of 3 support", 96, 570, 22, gold)
+	Brass.title(
+		run:survivors() .. " heroes   /   " .. #run.crew .. " of 3 specialists",
+		96,
+		570,
+		22,
+		gold
+	)
 	local names = run:memorial()
 	local warning = g.arena.academy and "Training   /   No permanent losses"
 		or "Fallen heroes are lost for this run"
@@ -276,7 +308,18 @@ function Workshop.draw(g, l)
 		715
 	)
 	local offer = not run.pack and run.stock[g.hot]
-	local tip = offer and offer.hero and Classes.offer(offer.hero, run)
+	local tip
+	if run.pack then
+		tip = run.pack[1].stat
+				and "Choose one bonus for the rest of this run. The other two plans are discarded."
+			or "Choose one specialist for the run. Their bonus applies automatically and uses no squad slot."
+	elseif offer and offer.hero then
+		tip = Classes.offer(offer.hero, run) or "Hire this hero, then select them in Field company."
+	elseif offer then
+		tip = offer.support
+				and "Choose one of three specialists. They support your squad without taking a hero slot."
+			or "Choose one of three upgrades. The bonus lasts for the rest of this run."
+	end
 	Brass.title(tip or run:summary(), 96, 599, 22, tip and mint or cream, nil, 1088)
 	if Monsters.formation(g.arena) then
 		Brass.key("Esc", 535, 661, muted, "Menu", "center")

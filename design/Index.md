@@ -4,6 +4,10 @@ tags: [index]
 
 # Design Document Index
 
+## Game design
+
+[Aetherwatch](Aetherwatch/Aetherwatch.md) covers the campaign, company economy and [command experiments](Aetherwatch/Orders.base).
+
 ## Implemented
 
 | Document | Tags | Summary |

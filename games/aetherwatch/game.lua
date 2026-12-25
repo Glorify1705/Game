@@ -40,6 +40,7 @@ assert(
 )
 
 function Game:refresh(immediate)
+	self.forecast = nil
 	local b = self.battle
 	Layout.focus(b.active.tile, immediate)
 	self.moves = {}
@@ -201,6 +202,20 @@ function Game:draft_input()
 	elseif input.is_action_pressed("undo") then
 		action = "back"
 	end
+	if d.recruit then
+		if action == "confirm" or action == "hire" then
+			local id = d.recruit
+			local _, index = d:offer(id)
+			if index and d.run:buy(index) then
+				d:toggle(id)
+				Brass.press("draft/" .. id, "confirm")
+			end
+		elseif action ~= "menu" and action ~= "back" and action ~= "cancel" then
+			return
+		end
+		d.recruit, self.hot = nil, nil
+		return
+	end
 	for i in ipairs(d.heroes) do
 		if input.is_action_pressed("pick" .. i) then
 			action = i
@@ -222,7 +237,12 @@ function Game:draft_input()
 			self.squads = { d.picks }
 			self:reset()
 		end)
-	elseif type(action) == "number" and d:toggle(action) then
+	elseif type(action) == "number" and not d:disabled(action) then
+		if d.run.owned[action] then
+			d:toggle(action)
+		else
+			d.recruit = action
+		end
 		d.page = action > 6 and 2 or 1
 		Brass.press("draft/" .. action)
 	end
@@ -324,6 +344,7 @@ function Game:command(action, chosen)
 	end
 	Brass.press(action)
 	if action == "turn_left" or action == "turn_right" then
+		self.forecast = nil
 		self.battle:turn(action == "turn_left" and -1 or 1)
 		return
 	elseif action == "wait" then
@@ -745,6 +766,22 @@ function Game:update(_, dt)
 			self.hover = self:pick(Layout.board_point(x, y))
 		end
 	end
+	-- Forecast one unit against the current board. Later enemy moves can change it.
+	local enemy = self.hover and self.hover.unit
+	if not enemy or enemy.ally or b.arena.tutorial then
+		self.forecast = nil
+	elseif not self.forecast or self.forecast.enemy ~= enemy then
+		local goal, target = b:plan(enemy)
+		local breach = goal == b.stronghold
+		local damage = not breach and b:damage(enemy, target, goal)
+		self.forecast = {
+			enemy = enemy,
+			goal = goal,
+			target = damage and target,
+			damage = damage,
+			breach = breach,
+		}
+	end
 	local market = Shop.near(b.active) and Hud.market_button(l, x, y)
 	local activated =
 		Brass.click(market and "market" or self.hot, not market and not self:allowed(self.hot))
@@ -803,11 +840,8 @@ function Game:prepare_scene()
 	end
 end
 
-function Game:draw_scene(l, sx, sy)
+local function drawSky(self, l)
 	local gfx = G.graphics
-	if self.reel and not self.menu then
-		return Prologue.draw(self, l)
-	end
 	-- Fill the background independently. On tall windows favor the moon
 	-- on the right of the skyline when cropping the scenery.
 	gfx.set_color("white")
@@ -815,29 +849,11 @@ function Game:draw_scene(l, sx, sy)
 	local sky = (self.menu or self.dialogue or self.draft) and math.max(l.sky, l.height / 696)
 		or l.sky
 	gfx.draw_canvas(self.sky, (l.width - 1280 * sky) * 0.74, 0, 0, 1280 * sky, 700 * sky)
-	if self.menu then
-		gfx.set_blend_mode("alpha")
-		Menu.draw(self, l)
-		return
-	end
-	if self.dialogue then
-		gfx.set_blend_mode("alpha")
-		return Dialogue.draw(self, l)
-	end
-	if self.workshop then
-		gfx.set_blend_mode("alpha")
-		return Workshop.draw(self, l)
-	end
-	if self.draft then
-		gfx.set_blend_mode("alpha")
-		Hud.draft(self.draft, l, self.hot, self.time)
-		if input.is_action_down("skills") then
-			Hud.links(self.draft, l)
-		end
-		return
-	end
-
 	gfx.set_blend_mode("alpha")
+end
+
+local function drawField(self, l, sx, sy)
+	local gfx = G.graphics
 	local tint = self.battle.arena.tint
 	if tint then
 		require("paint").rect(0, 0, l.width, l.height, tint, 96)
@@ -860,6 +876,31 @@ function Game:draw_scene(l, sx, sy)
 	Campaign.marker(self, Field.position)
 	gfx.pop()
 	gfx.clear_scissor()
+end
+
+local function drawScene(self, l, sx, sy)
+	if self.reel and not self.menu then
+		return Prologue.draw(self, l)
+	end
+	if self.menu then
+		Menu.draw(self, l)
+		return
+	end
+	if self.dialogue then
+		return Dialogue.draw(self, l)
+	end
+	if self.workshop then
+		return Workshop.draw(self, l)
+	end
+	if self.draft then
+		Hud.draft(self.draft, l, self.hot, self.time)
+		if input.is_action_down("skills") then
+			Hud.links(self.draft, l)
+		end
+		return
+	end
+
+	drawField(self, l, sx, sy)
 	Hud.draw(self, l)
 	if self.farewell then
 		Farewell.draw(self, l)
@@ -869,22 +910,48 @@ function Game:draw_scene(l, sx, sy)
 		Hud.skills(self, l)
 	end
 end
--- A fixed design-resolution canvas keeps the texture count constant on resize.
-local frameWidth, frameHeight = 1280, 800
+
+-- Keep the coarse grid on the skyline. Units and tile borders share the HUD grid.
+local function beginLayer(canvas, width, height, l)
+	local gfx = G.graphics
+	canvas = canvas or gfx.new_canvas(width, height, { filter = "nearest" })
+	gfx.set_canvas(canvas)
+	gfx.clear(18, 16, 36, 255)
+	gfx.push()
+	gfx.scale(width / l.width, height / l.height)
+	return canvas
+end
+
+local function blit(canvas, l)
+	local gfx = G.graphics
+	gfx.set_color("white")
+	gfx.set_blend_mode("replace")
+	gfx.draw_canvas(canvas, 0, 0, 0, l.width, l.height)
+	gfx.set_blend_mode("alpha")
+end
+
 function Game:draw()
 	local gfx = G.graphics
 	local l = Layout.current()
 	self:prepare_scene()
+	local showSky = not self.reel or self.menu
 	local sx, sy = 1, 1
 	if self.pixelArt then
-		self.frameCanvas = self.frameCanvas or gfx.new_canvas(frameWidth, frameHeight)
-		sx, sy = frameWidth / l.width, frameHeight / l.height
-		gfx.set_canvas(self.frameCanvas)
-		gfx.clear(18, 16, 36, 255)
-		gfx.push()
-		gfx.scale(sx, sy)
+		if showSky then
+			self.skyCanvas = beginLayer(self.skyCanvas, 640, 400, l)
+			drawSky(self, l)
+			gfx.pop()
+		end
+		local w, h = 1280, 800
+		self.frameCanvas = beginLayer(self.frameCanvas, w, h, l)
+		sx, sy = w / l.width, h / l.height
+		if showSky then
+			blit(self.skyCanvas, l)
+		end
+	elseif showSky then
+		drawSky(self, l)
 	end
-	self:draw_scene(l, sx, sy)
+	drawScene(self, l, sx, sy)
 	if self:scouting() then
 		Hud.intel(self, l)
 	elseif self.transition then
@@ -893,20 +960,7 @@ function Game:draw()
 	if self.pixelArt then
 		gfx.pop()
 		gfx.set_canvas()
-		gfx.set_color("white")
-		gfx.set_blend_mode("replace")
-		gfx.attach_shader("pixel.frag")
-		local film = not self.menu and (self.reel or self.farewell)
-		local fineStep = math.max(1, math.floor(l.ui + 0.5))
-		local step = film and fineStep or math.max(1, math.floor(2 * l.ui + 0.5))
-		gfx.send_uniform("detailScale", step / fineStep)
-		gfx.send_uniform("film", film and 1 or 0)
-		-- Clip the last cell at odd window sizes instead of stretching the grid.
-		gfx.send_uniform("columns", l.width / step)
-		gfx.send_uniform("rows", l.height / step)
-		gfx.draw_canvas(self.frameCanvas, 0, 0, 0, l.width, l.height)
-		gfx.attach_shader()
-		gfx.set_blend_mode("alpha")
+		blit(self.frameCanvas, l)
 	end
 end
 

@@ -427,6 +427,95 @@ function Test.classes(self)
 	assert(v.hp == math.max(0, before - 6) and not friend.air)
 end
 
+function Test.orders(self)
+	local Battle, Classes = require("battle"), require("classes")
+	self.effects = false
+	self:begin_stage(require("arenas")[3])
+	deploy(1, 2)
+	local b = self.battle
+	local vela, orin, foe, rear = b.units[1], b.units[2], b.units[3], b.units[4]
+	b:relocate(foe, b:cell(5, 12))
+	b:relocate(rear, b:cell(6, 12))
+	foe.hp, foe.max_hp = 20, 20
+	G.test.mouse_move(board_point(foe.tile.x, foe.tile.y - 30))
+	G.test.wait_frames(5)
+	assert(
+		self.forecast and self.forecast.enemy == foe and self.forecast.target and b.active == vela
+	)
+	local hp = rear.hp
+	tap("1")
+	assert(self.ability == 1 and Classes.preview(b, 1, foe):find("behind"))
+	G.test.wait_frames(5)
+	click_board(foe.tile.x, foe.tile.y - 30)
+	G.test.wait_frames(48)
+	assert(rear.hp == hp - 3 and foe.hp < 20 and b.active == orin)
+	click(91, 665)
+	assert(self.ability == 1)
+	click_board(foe.tile.x, foe.tile.y - 30)
+	G.test.wait_frames(24)
+	assert(foe.disrupted and not b:damage(foe, vela))
+	G.test.wait_frames(25)
+	assert(b.active == foe and #select(2, b:reachable(foe)) > 1)
+	b:finish()
+	assert(not foe.disrupted)
+	local trial = Battle.new(5, { { 1, 2 } }, 3)
+	vela, orin, foe = trial.units[1], trial.units[2], trial.units[3]
+	local a = vela.tile
+	local c = trial:cell(4, 13)
+	trial:relocate(orin, c)
+	assert(Classes.cast(trial, 2, orin))
+	assert(vela.tile == c and c.unit == vela and orin.tile == a and a.unit == orin)
+	trial:finish()
+	trial:relocate(foe, trial:cell(5, 13))
+	local raw = trial:damage(foe, vela)
+	assert(Classes.cast(trial, 2, vela) and not Classes.available(trial, 2))
+	trial:finish()
+	assert(trial:damage(foe, vela) == math.max(0, raw - 3))
+	assert(trial:strike(vela) == math.max(0, raw - 3) and not vela.ward)
+end
+
+function Test.recruitment(self)
+	self.effects = false
+	self:begin_stage(require("scenarios")[1])
+	local run = self.run
+	local first, second = run.stock[1], run.stock[2]
+	local function selectHero(id)
+		local page = id > 6 and 2 or 1
+		if self.draft.page ~= page then
+			tap("tab")
+		end
+		local slot = (id - 1) % 6
+		click(240 + 374 * (slot % 3), 280 + 172 * math.floor(slot / 3))
+	end
+	G.test.wait_frames(4)
+	tap("return")
+	tap("1")
+	selectHero(first.hero)
+	assert(self.draft.recruit == first.hero and run.cash == 8)
+	G.test.wait_frames(6)
+	tap("escape")
+	assert(not self.draft.recruit and not first.sold and run.cash == 8)
+	tap(require("loadout").key(first.hero))
+	click(760, 480)
+	assert(
+		run.owned[first.hero] and first.sold and run.cash == 4 and self.draft:slot(first.hero) == 2
+	)
+	selectHero(first.hero)
+	assert(not self.draft:slot(first.hero) and run.cash == 4)
+	tap("z")
+	assert(self.workshop and first.sold and not second.sold)
+	tap("3")
+	assert(run.pack and run.cash == 0)
+	G.test.wait_frames(6)
+	tap("2")
+	tap("return")
+	selectHero(second.hero)
+	assert(not self.draft.recruit and not run.owned[second.hero] and #run.crew == 1)
+	tap("2")
+	tap("return")
+	assert(self.battle and self.battle.allies == 2)
+end
+
 function Test.draft(self)
 	self.effects = false
 	tap("2")
@@ -1829,6 +1918,41 @@ function Test.dialogue(self)
 	settle(self)
 	assert(not self.dialogue and self.battle and self:ready())
 	G.test.wait_frames(4)
+end
+
+-- Compare the result overlay in window coordinates and on the fixed pixel canvas.
+function Test.result_fade(self)
+	self.effects = false
+	self:begin_stage(require("scenarios")[1])
+	deploy(1, 2)
+	self.effects, self.pixelArt = true, true
+	G.window.set_dimensions(1920, 1080)
+	local b = self.battle
+	b:relocate(b.active, b.banner)
+	G.test.wait_frames(4)
+	tap("space")
+	assert(b.outcome == "Victory")
+	G.test.wait_frames(26)
+	self.pixelArt = false
+	G.test.wait_frames(5)
+	self.pixelArt = true
+	G.window.set_dimensions(900, 1200)
+	G.test.wait_frames(5)
+	self.pixelArt = false
+	G.test.wait_frames(5)
+
+	self:reset()
+	b = self.battle
+	for i = 1, b.allies do
+		local hero = b.units[i]
+		b:inflict(b.units[b.allies + 1], hero, hero.hp)
+	end
+	b.active = b.units[b.allies + 1]
+	self:finish()
+	assert(b.outcome == "Defeat")
+	G.test.wait_frames(26)
+	self.pixelArt = true
+	G.test.wait_frames(5)
 end
 
 function Test.transitions(self)

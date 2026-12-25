@@ -413,6 +413,7 @@ function Battle:damage(u, target, from)
 	from = from or u.tile
 	if
 		target
+		and not u.disrupted
 		and not target.air
 		and target.hp > 0
 		and target.ally ~= u.ally
@@ -458,6 +459,9 @@ function Battle:damage(u, target, from)
 			critical = u.hits == 2
 		end
 		local damage = math.max(1, amount + angle + affinity) + (critical and u.critPower or 0)
+		if target.ward then
+			damage = math.max(0, damage - 3)
+		end
 		return damage, amount - math.max(1, base), angle, affinity, critical, monsterBonus
 	end
 end
@@ -531,6 +535,7 @@ function Battle:strike(target)
 		self.active.facing = Facing.toward(self.active.tile, target.tile)
 	end
 	self.active.hits = (self.active.hits + 1) % 3
+	target.ward = nil
 	self:inflict(self.active, target, amount)
 	if Monsters.burning(self.active) then
 		self.active.hp = self.active.hp - 2
@@ -573,7 +578,7 @@ function Battle:finish()
 	if u.hp > 0 then
 		Skills.finish(u)
 	end
-	u.rooted, u.haste = nil, nil
+	u.rooted, u.haste, u.disrupted = nil, nil, nil
 	u.manual, u.previous_facing, u.previous_manual = nil, nil, nil
 	u.traded = false
 	u.origin = nil
@@ -628,8 +633,8 @@ end
 
 -- Consider legal attack positions first, then close the gap. Prefer
 -- finishing blows and powered tiles, and keep the gunner at range.
-function Battle:plan()
-	local u = self.active
+function Battle:plan(unit)
+	local u = unit or self.active
 	local _, options = self:reachable(u)
 	-- Keep a gunner at the flag until someone steals it.
 	if u.sentry and self.flag == self.flagStart then

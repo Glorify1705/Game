@@ -138,7 +138,9 @@ local function piece(game, u)
 		P.text("Airborne", x, y - 36, 20, GOLD, "center")
 		return
 	end
-	if u.rooted or u.haste then
+	if u.disrupted or u.ward then
+		P.text(u.ward and "Ward" or "Disrupted", x, y - 119, 19, MINT, "center")
+	elseif u.rooted or u.haste then
 		P.text(u.rooted and "Stasis" or "Haste", x, y - 119, 19, MINT, "center")
 	end
 	local active = u == game.battle.active and not game.battle.outcome
@@ -395,6 +397,28 @@ function Field.draw(game)
 		dot(x, y, 15, INK)
 		dot(x, y, 12, GOLD)
 		P.text("G", x, y - 10, 20, INK, "center")
+	end
+	if game.forecast and game:ready() then
+		local f = game.forecast
+		local from, to = f.enemy.tile, f.goal
+		if from ~= to then
+			for i = 1, 9 do
+				gem(
+					from.x + (to.x - from.x) * i / 10,
+					from.y + (to.y - from.y) * i / 10,
+					4,
+					3,
+					GOLD
+				)
+			end
+			edge(to.x, to.y, 60, 30, GOLD)
+			P.star(to.x, to.y, 10, GOLD)
+		end
+		if f.target then
+			local p = f.target.tile
+			edge(p.x, p.y, 62, 31, 0xff625a)
+			edge(p.x, p.y, 58, 29, 0xff625a)
+		end
 	end
 	if game.motion then
 		piece(game, game.motion.unit)
